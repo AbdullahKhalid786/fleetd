@@ -1,1 +1,5 @@
 CLAUDE.md
+docs/spec.md
+bin/
+*.bin
+.env
