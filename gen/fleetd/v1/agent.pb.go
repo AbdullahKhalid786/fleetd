@@ -21,6 +21,68 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
+type CommandStatus int32
+
+const (
+	CommandStatus_COMMAND_STATUS_UNSPECIFIED CommandStatus = 0
+	CommandStatus_COMMAND_STATUS_OK          CommandStatus = 1
+	// The command ran and failed. For Recover: every step failed (quarantine).
+	CommandStatus_COMMAND_STATUS_FAILED CommandStatus = 2
+	// Rejected before running: fencing_token is lower than one already seen.
+	CommandStatus_COMMAND_STATUS_STALE_TOKEN CommandStatus = 3
+	// The agent has no device with this ID.
+	CommandStatus_COMMAND_STATUS_UNKNOWN_DEVICE CommandStatus = 4
+	// The action is not implemented by this agent or driver yet.
+	CommandStatus_COMMAND_STATUS_NOT_SUPPORTED CommandStatus = 5
+)
+
+// Enum value maps for CommandStatus.
+var (
+	CommandStatus_name = map[int32]string{
+		0: "COMMAND_STATUS_UNSPECIFIED",
+		1: "COMMAND_STATUS_OK",
+		2: "COMMAND_STATUS_FAILED",
+		3: "COMMAND_STATUS_STALE_TOKEN",
+		4: "COMMAND_STATUS_UNKNOWN_DEVICE",
+		5: "COMMAND_STATUS_NOT_SUPPORTED",
+	}
+	CommandStatus_value = map[string]int32{
+		"COMMAND_STATUS_UNSPECIFIED":    0,
+		"COMMAND_STATUS_OK":             1,
+		"COMMAND_STATUS_FAILED":         2,
+		"COMMAND_STATUS_STALE_TOKEN":    3,
+		"COMMAND_STATUS_UNKNOWN_DEVICE": 4,
+		"COMMAND_STATUS_NOT_SUPPORTED":  5,
+	}
+)
+
+func (x CommandStatus) Enum() *CommandStatus {
+	p := new(CommandStatus)
+	*p = x
+	return p
+}
+
+func (x CommandStatus) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (CommandStatus) Descriptor() protoreflect.EnumDescriptor {
+	return file_fleetd_v1_agent_proto_enumTypes[0].Descriptor()
+}
+
+func (CommandStatus) Type() protoreflect.EnumType {
+	return &file_fleetd_v1_agent_proto_enumTypes[0]
+}
+
+func (x CommandStatus) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use CommandStatus.Descriptor instead.
+func (CommandStatus) EnumDescriptor() ([]byte, []int) {
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{0}
+}
+
 // ConnectRequest is a message from the agent to fleetd.
 type ConnectRequest struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
@@ -426,9 +488,12 @@ func (x *DeviceHealth) GetError() string {
 type CommandResult struct {
 	state     protoimpl.MessageState `protogen:"open.v1"`
 	CommandId string                 `protobuf:"bytes,1,opt,name=command_id,json=commandId,proto3" json:"command_id,omitempty"`
-	Success   bool                   `protobuf:"varint,2,opt,name=success,proto3" json:"success,omitempty"`
-	// Empty on success. Includes stale fencing token rejections.
-	Error         string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	Status    CommandStatus          `protobuf:"varint,2,opt,name=status,proto3,enum=fleetd.v1.CommandStatus" json:"status,omitempty"`
+	// Human-readable detail; empty on success.
+	Error string `protobuf:"bytes,3,opt,name=error,proto3" json:"error,omitempty"`
+	// For Recover: the step that fixed the device ("none" if it was already
+	// healthy, else "reboot", "powercycle" or "reflash"). Empty otherwise.
+	RecoveryStep  string `protobuf:"bytes,4,opt,name=recovery_step,json=recoveryStep,proto3" json:"recovery_step,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -470,16 +535,23 @@ func (x *CommandResult) GetCommandId() string {
 	return ""
 }
 
-func (x *CommandResult) GetSuccess() bool {
+func (x *CommandResult) GetStatus() CommandStatus {
 	if x != nil {
-		return x.Success
+		return x.Status
 	}
-	return false
+	return CommandStatus_COMMAND_STATUS_UNSPECIFIED
 }
 
 func (x *CommandResult) GetError() string {
 	if x != nil {
 		return x.Error
+	}
+	return ""
+}
+
+func (x *CommandResult) GetRecoveryStep() string {
+	if x != nil {
+		return x.RecoveryStep
 	}
 	return ""
 }
@@ -552,6 +624,7 @@ type Command struct {
 	//	*Command_ConsoleOpen
 	//	*Command_ConsoleData
 	//	*Command_ConsoleClose
+	//	*Command_Recover
 	Action        isCommand_Action `protobuf_oneof:"action"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -669,6 +742,15 @@ func (x *Command) GetConsoleClose() *ConsoleClose {
 	return nil
 }
 
+func (x *Command) GetRecover() *Recover {
+	if x != nil {
+		if x, ok := x.Action.(*Command_Recover); ok {
+			return x.Recover
+		}
+	}
+	return nil
+}
+
 type isCommand_Action interface {
 	isCommand_Action()
 }
@@ -697,6 +779,10 @@ type Command_ConsoleClose struct {
 	ConsoleClose *ConsoleClose `protobuf:"bytes,9,opt,name=console_close,json=consoleClose,proto3,oneof"`
 }
 
+type Command_Recover struct {
+	Recover *Recover `protobuf:"bytes,10,opt,name=recover,proto3,oneof"`
+}
+
 func (*Command_Reboot) isCommand_Action() {}
 
 func (*Command_PowerCycle) isCommand_Action() {}
@@ -709,6 +795,58 @@ func (*Command_ConsoleData) isCommand_Action() {}
 
 func (*Command_ConsoleClose) isCommand_Action() {}
 
+func (*Command_Recover) isCommand_Action() {}
+
+// Recover runs the recovery ladder (probe, reboot, power-cycle, reflash)
+// on the agent, next to the device, so a network blip can't interrupt it
+// halfway. fleetd decides when to recover and applies the resulting state
+// transition; the agent only does the hardware work.
+type Recover struct {
+	state protoimpl.MessageState `protogen:"open.v1"`
+	// Reflash the local golden image first (the lease was released with
+	// mark_dirty), then run the ladder.
+	Reflash       bool `protobuf:"varint,1,opt,name=reflash,proto3" json:"reflash,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Recover) Reset() {
+	*x = Recover{}
+	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Recover) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Recover) ProtoMessage() {}
+
+func (x *Recover) ProtoReflect() protoreflect.Message {
+	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Recover.ProtoReflect.Descriptor instead.
+func (*Recover) Descriptor() ([]byte, []int) {
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{9}
+}
+
+func (x *Recover) GetReflash() bool {
+	if x != nil {
+		return x.Reflash
+	}
+	return false
+}
+
 type Reboot struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	unknownFields protoimpl.UnknownFields
@@ -717,7 +855,7 @@ type Reboot struct {
 
 func (x *Reboot) Reset() {
 	*x = Reboot{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -729,7 +867,7 @@ func (x *Reboot) String() string {
 func (*Reboot) ProtoMessage() {}
 
 func (x *Reboot) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -742,7 +880,7 @@ func (x *Reboot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reboot.ProtoReflect.Descriptor instead.
 func (*Reboot) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 type PowerCycle struct {
@@ -753,7 +891,7 @@ type PowerCycle struct {
 
 func (x *PowerCycle) Reset() {
 	*x = PowerCycle{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -765,7 +903,7 @@ func (x *PowerCycle) String() string {
 func (*PowerCycle) ProtoMessage() {}
 
 func (x *PowerCycle) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -778,7 +916,7 @@ func (x *PowerCycle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerCycle.ProtoReflect.Descriptor instead.
 func (*PowerCycle) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 type Flash struct {
@@ -795,7 +933,7 @@ type Flash struct {
 
 func (x *Flash) Reset() {
 	*x = Flash{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -807,7 +945,7 @@ func (x *Flash) String() string {
 func (*Flash) ProtoMessage() {}
 
 func (x *Flash) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -820,7 +958,7 @@ func (x *Flash) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Flash.ProtoReflect.Descriptor instead.
 func (*Flash) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Flash) GetImage() []byte {
@@ -838,7 +976,7 @@ type ConsoleOpen struct {
 
 func (x *ConsoleOpen) Reset() {
 	*x = ConsoleOpen{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -850,7 +988,7 @@ func (x *ConsoleOpen) String() string {
 func (*ConsoleOpen) ProtoMessage() {}
 
 func (x *ConsoleOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -863,7 +1001,7 @@ func (x *ConsoleOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleOpen.ProtoReflect.Descriptor instead.
 func (*ConsoleOpen) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 // ConsoleData carries bytes to write to the device's console.
@@ -876,7 +1014,7 @@ type ConsoleData struct {
 
 func (x *ConsoleData) Reset() {
 	*x = ConsoleData{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -888,7 +1026,7 @@ func (x *ConsoleData) String() string {
 func (*ConsoleData) ProtoMessage() {}
 
 func (x *ConsoleData) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -901,7 +1039,7 @@ func (x *ConsoleData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleData.ProtoReflect.Descriptor instead.
 func (*ConsoleData) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{13}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *ConsoleData) GetData() []byte {
@@ -919,7 +1057,7 @@ type ConsoleClose struct {
 
 func (x *ConsoleClose) Reset() {
 	*x = ConsoleClose{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -931,7 +1069,7 @@ func (x *ConsoleClose) String() string {
 func (*ConsoleClose) ProtoMessage() {}
 
 func (x *ConsoleClose) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -944,7 +1082,7 @@ func (x *ConsoleClose) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleClose.ProtoReflect.Descriptor instead.
 func (*ConsoleClose) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{14}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 var File_fleetd_v1_agent_proto protoreflect.FileDescriptor
@@ -976,15 +1114,16 @@ const file_fleetd_v1_agent_proto_rawDesc = "" +
 	"\fDeviceHealth\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x18\n" +
 	"\ahealthy\x18\x02 \x01(\bR\ahealthy\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\"^\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\"\x9b\x01\n" +
 	"\rCommandResult\x12\x1d\n" +
 	"\n" +
-	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x18\n" +
-	"\asuccess\x18\x02 \x01(\bR\asuccess\x12\x14\n" +
-	"\x05error\x18\x03 \x01(\tR\x05error\"@\n" +
+	"command_id\x18\x01 \x01(\tR\tcommandId\x120\n" +
+	"\x06status\x18\x02 \x01(\x0e2\x18.fleetd.v1.CommandStatusR\x06status\x12\x14\n" +
+	"\x05error\x18\x03 \x01(\tR\x05error\x12#\n" +
+	"\rrecovery_step\x18\x04 \x01(\tR\frecoveryStep\"@\n" +
 	"\rConsoleOutput\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"\xbf\x03\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\xef\x03\n" +
 	"\aCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1b\n" +
@@ -996,8 +1135,12 @@ const file_fleetd_v1_agent_proto_rawDesc = "" +
 	"\x05flash\x18\x06 \x01(\v2\x10.fleetd.v1.FlashH\x00R\x05flash\x12;\n" +
 	"\fconsole_open\x18\a \x01(\v2\x16.fleetd.v1.ConsoleOpenH\x00R\vconsoleOpen\x12;\n" +
 	"\fconsole_data\x18\b \x01(\v2\x16.fleetd.v1.ConsoleDataH\x00R\vconsoleData\x12>\n" +
-	"\rconsole_close\x18\t \x01(\v2\x17.fleetd.v1.ConsoleCloseH\x00R\fconsoleCloseB\b\n" +
-	"\x06action\"\b\n" +
+	"\rconsole_close\x18\t \x01(\v2\x17.fleetd.v1.ConsoleCloseH\x00R\fconsoleClose\x12.\n" +
+	"\arecover\x18\n" +
+	" \x01(\v2\x12.fleetd.v1.RecoverH\x00R\arecoverB\b\n" +
+	"\x06action\"#\n" +
+	"\aRecover\x12\x18\n" +
+	"\areflash\x18\x01 \x01(\bR\areflash\"\b\n" +
 	"\x06Reboot\"\f\n" +
 	"\n" +
 	"PowerCycle\"\x1d\n" +
@@ -1006,7 +1149,14 @@ const file_fleetd_v1_agent_proto_rawDesc = "" +
 	"\vConsoleOpen\"!\n" +
 	"\vConsoleData\x12\x12\n" +
 	"\x04data\x18\x01 \x01(\fR\x04data\"\x0e\n" +
-	"\fConsoleClose2T\n" +
+	"\fConsoleClose*\xc6\x01\n" +
+	"\rCommandStatus\x12\x1e\n" +
+	"\x1aCOMMAND_STATUS_UNSPECIFIED\x10\x00\x12\x15\n" +
+	"\x11COMMAND_STATUS_OK\x10\x01\x12\x19\n" +
+	"\x15COMMAND_STATUS_FAILED\x10\x02\x12\x1e\n" +
+	"\x1aCOMMAND_STATUS_STALE_TOKEN\x10\x03\x12!\n" +
+	"\x1dCOMMAND_STATUS_UNKNOWN_DEVICE\x10\x04\x12 \n" +
+	"\x1cCOMMAND_STATUS_NOT_SUPPORTED\x10\x052T\n" +
 	"\fAgentService\x12D\n" +
 	"\aConnect\x12\x19.fleetd.v1.ConnectRequest\x1a\x1a.fleetd.v1.ConnectResponse(\x010\x01B<Z:github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1;fleetdv1b\x06proto3"
 
@@ -1022,47 +1172,52 @@ func file_fleetd_v1_agent_proto_rawDescGZIP() []byte {
 	return file_fleetd_v1_agent_proto_rawDescData
 }
 
-var file_fleetd_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 16)
+var file_fleetd_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
+var file_fleetd_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
 var file_fleetd_v1_agent_proto_goTypes = []any{
-	(*ConnectRequest)(nil),  // 0: fleetd.v1.ConnectRequest
-	(*ConnectResponse)(nil), // 1: fleetd.v1.ConnectResponse
-	(*AgentDevice)(nil),     // 2: fleetd.v1.AgentDevice
-	(*Hello)(nil),           // 3: fleetd.v1.Hello
-	(*Heartbeat)(nil),       // 4: fleetd.v1.Heartbeat
-	(*DeviceHealth)(nil),    // 5: fleetd.v1.DeviceHealth
-	(*CommandResult)(nil),   // 6: fleetd.v1.CommandResult
-	(*ConsoleOutput)(nil),   // 7: fleetd.v1.ConsoleOutput
-	(*Command)(nil),         // 8: fleetd.v1.Command
-	(*Reboot)(nil),          // 9: fleetd.v1.Reboot
-	(*PowerCycle)(nil),      // 10: fleetd.v1.PowerCycle
-	(*Flash)(nil),           // 11: fleetd.v1.Flash
-	(*ConsoleOpen)(nil),     // 12: fleetd.v1.ConsoleOpen
-	(*ConsoleData)(nil),     // 13: fleetd.v1.ConsoleData
-	(*ConsoleClose)(nil),    // 14: fleetd.v1.ConsoleClose
-	nil,                     // 15: fleetd.v1.AgentDevice.LabelsEntry
+	(CommandStatus)(0),      // 0: fleetd.v1.CommandStatus
+	(*ConnectRequest)(nil),  // 1: fleetd.v1.ConnectRequest
+	(*ConnectResponse)(nil), // 2: fleetd.v1.ConnectResponse
+	(*AgentDevice)(nil),     // 3: fleetd.v1.AgentDevice
+	(*Hello)(nil),           // 4: fleetd.v1.Hello
+	(*Heartbeat)(nil),       // 5: fleetd.v1.Heartbeat
+	(*DeviceHealth)(nil),    // 6: fleetd.v1.DeviceHealth
+	(*CommandResult)(nil),   // 7: fleetd.v1.CommandResult
+	(*ConsoleOutput)(nil),   // 8: fleetd.v1.ConsoleOutput
+	(*Command)(nil),         // 9: fleetd.v1.Command
+	(*Recover)(nil),         // 10: fleetd.v1.Recover
+	(*Reboot)(nil),          // 11: fleetd.v1.Reboot
+	(*PowerCycle)(nil),      // 12: fleetd.v1.PowerCycle
+	(*Flash)(nil),           // 13: fleetd.v1.Flash
+	(*ConsoleOpen)(nil),     // 14: fleetd.v1.ConsoleOpen
+	(*ConsoleData)(nil),     // 15: fleetd.v1.ConsoleData
+	(*ConsoleClose)(nil),    // 16: fleetd.v1.ConsoleClose
+	nil,                     // 17: fleetd.v1.AgentDevice.LabelsEntry
 }
 var file_fleetd_v1_agent_proto_depIdxs = []int32{
-	3,  // 0: fleetd.v1.ConnectRequest.hello:type_name -> fleetd.v1.Hello
-	4,  // 1: fleetd.v1.ConnectRequest.heartbeat:type_name -> fleetd.v1.Heartbeat
-	6,  // 2: fleetd.v1.ConnectRequest.command_result:type_name -> fleetd.v1.CommandResult
-	7,  // 3: fleetd.v1.ConnectRequest.console_output:type_name -> fleetd.v1.ConsoleOutput
-	8,  // 4: fleetd.v1.ConnectResponse.command:type_name -> fleetd.v1.Command
-	15, // 5: fleetd.v1.AgentDevice.labels:type_name -> fleetd.v1.AgentDevice.LabelsEntry
-	2,  // 6: fleetd.v1.Hello.devices:type_name -> fleetd.v1.AgentDevice
-	5,  // 7: fleetd.v1.Heartbeat.health:type_name -> fleetd.v1.DeviceHealth
-	9,  // 8: fleetd.v1.Command.reboot:type_name -> fleetd.v1.Reboot
-	10, // 9: fleetd.v1.Command.power_cycle:type_name -> fleetd.v1.PowerCycle
-	11, // 10: fleetd.v1.Command.flash:type_name -> fleetd.v1.Flash
-	12, // 11: fleetd.v1.Command.console_open:type_name -> fleetd.v1.ConsoleOpen
-	13, // 12: fleetd.v1.Command.console_data:type_name -> fleetd.v1.ConsoleData
-	14, // 13: fleetd.v1.Command.console_close:type_name -> fleetd.v1.ConsoleClose
-	0,  // 14: fleetd.v1.AgentService.Connect:input_type -> fleetd.v1.ConnectRequest
-	1,  // 15: fleetd.v1.AgentService.Connect:output_type -> fleetd.v1.ConnectResponse
-	15, // [15:16] is the sub-list for method output_type
-	14, // [14:15] is the sub-list for method input_type
-	14, // [14:14] is the sub-list for extension type_name
-	14, // [14:14] is the sub-list for extension extendee
-	0,  // [0:14] is the sub-list for field type_name
+	4,  // 0: fleetd.v1.ConnectRequest.hello:type_name -> fleetd.v1.Hello
+	5,  // 1: fleetd.v1.ConnectRequest.heartbeat:type_name -> fleetd.v1.Heartbeat
+	7,  // 2: fleetd.v1.ConnectRequest.command_result:type_name -> fleetd.v1.CommandResult
+	8,  // 3: fleetd.v1.ConnectRequest.console_output:type_name -> fleetd.v1.ConsoleOutput
+	9,  // 4: fleetd.v1.ConnectResponse.command:type_name -> fleetd.v1.Command
+	17, // 5: fleetd.v1.AgentDevice.labels:type_name -> fleetd.v1.AgentDevice.LabelsEntry
+	3,  // 6: fleetd.v1.Hello.devices:type_name -> fleetd.v1.AgentDevice
+	6,  // 7: fleetd.v1.Heartbeat.health:type_name -> fleetd.v1.DeviceHealth
+	0,  // 8: fleetd.v1.CommandResult.status:type_name -> fleetd.v1.CommandStatus
+	11, // 9: fleetd.v1.Command.reboot:type_name -> fleetd.v1.Reboot
+	12, // 10: fleetd.v1.Command.power_cycle:type_name -> fleetd.v1.PowerCycle
+	13, // 11: fleetd.v1.Command.flash:type_name -> fleetd.v1.Flash
+	14, // 12: fleetd.v1.Command.console_open:type_name -> fleetd.v1.ConsoleOpen
+	15, // 13: fleetd.v1.Command.console_data:type_name -> fleetd.v1.ConsoleData
+	16, // 14: fleetd.v1.Command.console_close:type_name -> fleetd.v1.ConsoleClose
+	10, // 15: fleetd.v1.Command.recover:type_name -> fleetd.v1.Recover
+	1,  // 16: fleetd.v1.AgentService.Connect:input_type -> fleetd.v1.ConnectRequest
+	2,  // 17: fleetd.v1.AgentService.Connect:output_type -> fleetd.v1.ConnectResponse
+	17, // [17:18] is the sub-list for method output_type
+	16, // [16:17] is the sub-list for method input_type
+	16, // [16:16] is the sub-list for extension type_name
+	16, // [16:16] is the sub-list for extension extendee
+	0,  // [0:16] is the sub-list for field type_name
 }
 
 func init() { file_fleetd_v1_agent_proto_init() }
@@ -1086,19 +1241,21 @@ func file_fleetd_v1_agent_proto_init() {
 		(*Command_ConsoleOpen)(nil),
 		(*Command_ConsoleData)(nil),
 		(*Command_ConsoleClose)(nil),
+		(*Command_Recover)(nil),
 	}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_fleetd_v1_agent_proto_rawDesc), len(file_fleetd_v1_agent_proto_rawDesc)),
-			NumEnums:      0,
-			NumMessages:   16,
+			NumEnums:      1,
+			NumMessages:   17,
 			NumExtensions: 0,
 			NumServices:   1,
 		},
 		GoTypes:           file_fleetd_v1_agent_proto_goTypes,
 		DependencyIndexes: file_fleetd_v1_agent_proto_depIdxs,
+		EnumInfos:         file_fleetd_v1_agent_proto_enumTypes,
 		MessageInfos:      file_fleetd_v1_agent_proto_msgTypes,
 	}.Build()
 	File_fleetd_v1_agent_proto = out.File

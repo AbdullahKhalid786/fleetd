@@ -56,9 +56,25 @@ message DeviceHealth {
 
 message CommandResult {
   string command_id = 1;
-  bool success = 2;
-  // Empty on success. Includes stale fencing token rejections.
+  CommandStatus status = 2;
+  // Human-readable detail; empty on success.
   string error = 3;
+  // For Recover: the step that fixed the device ("none" if it was already
+  // healthy, else "reboot", "powercycle" or "reflash"). Empty otherwise.
+  string recovery_step = 4;
+}
+
+enum CommandStatus {
+  COMMAND_STATUS_UNSPECIFIED = 0;
+  COMMAND_STATUS_OK = 1;
+  // The command ran and failed. For Recover: every step failed (quarantine).
+  COMMAND_STATUS_FAILED = 2;
+  // Rejected before running: fencing_token is lower than one already seen.
+  COMMAND_STATUS_STALE_TOKEN = 3;
+  // The agent has no device with this ID.
+  COMMAND_STATUS_UNKNOWN_DEVICE = 4;
+  // The action is not implemented by this agent or driver yet.
+  COMMAND_STATUS_NOT_SUPPORTED = 5;
 }
 
 // ConsoleOutput carries bytes read from a device's console.
@@ -80,7 +96,18 @@ message Command {
     ConsoleOpen console_open = 7;
     ConsoleData console_data = 8;
     ConsoleClose console_close = 9;
+    Recover recover = 10;
   }
+}
+
+// Recover runs the recovery ladder (probe, reboot, power-cycle, reflash)
+// on the agent, next to the device, so a network blip can't interrupt it
+// halfway. fleetd decides when to recover and applies the resulting state
+// transition; the agent only does the hardware work.
+message Recover {
+  // Reflash the local golden image first (the lease was released with
+  // mark_dirty), then run the ladder.
+  bool reflash = 1;
 }
 
 message Reboot {}

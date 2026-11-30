@@ -223,3 +223,23 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
 - Remaining "error (restart or deadline)" outcomes (~350 of 10,000) are Reserve's 500 ms deadline
   expiring mid-transaction under `-race` load, plus transactions killed by restarts. They are expected
   and not violations.
+
+## Phase 3.1: proto changes for agent-side recovery
+
+- **`Recover {bool reflash}` is a new Command action.** Recovery runs **on the agent**, next to the
+  device: the whole ladder (minutes, with a reflash) completes even if the network blips halfway,
+  whereas driving each step from fleetd would leave a device half-recovered on a disconnect. fleetd
+  still decides *when* to recover and owns every state transition: it sends Recover, waits for the
+  result, then moves the device to AVAILABLE or QUARANTINED. `reflash=true` (from
+  `Release(mark_dirty)`, stored as `devices.needs_reflash`) flashes the local golden image before the
+  ladder.
+- **`CommandResult.success` (bool) became `CommandStatus status` (enum)** at the same field number 2,
+  plus the requested `recovery_step` (field 4). A bool couldn't tell fleetd *why* a command didn't
+  run, and fleetd needs to react differently: FAILED on Recover means quarantine, STALE_TOKEN means
+  fencing worked, UNKNOWN_DEVICE means the device is gone (-> OFFLINE), NOT_SUPPORTED means "not in
+  this phase yet". Changing a field's type is normally a breaking change; it's acceptable here only
+  because the API has never been released. (bool and enum are both varints on the wire, so old bytes
+  even decode, with `true` reading as OK.)
+- **`recovery_step` is `"none"`** when the device was already healthy, rather than `""`, so "healthy,
+  no step needed" can't be confused with "field not set". It doubles as the `step` label for the
+  Phase 8 metric `fleetd_recovery_total{step,result}`.
