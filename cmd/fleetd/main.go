@@ -1,8 +1,78 @@
-// Command fleetd is a stub; real behaviour arrives in a later phase (see docs/spec.md).
+// Command fleetd is the Fleetd control plane: it owns the database, hands
+// out device leases over gRPC, and (from Phase 3) drives agents.
+//
+// Every flag can also be set by an environment variable (shown in -help);
+// a flag given on the command line wins.
 package main
 
-import "fmt"
+import (
+	"context"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/AbdullahKhalid786/fleetd/internal/controlplane"
+)
 
 func main() {
-	fmt.Println("fleetd: not implemented yet")
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "fleetd:", err)
+		os.Exit(1)
+	}
+}
+
+func run() error {
+	var (
+		dbURL          = flag.String("db-url", envOr("FLEETD_DATABASE_URL", "postgres://fleetd:fleetd@localhost:5432/fleetd?sslmode=disable"), "PostgreSQL URL (FLEETD_DATABASE_URL)")
+		listenAddr     = flag.String("listen", envOr("FLEETD_LISTEN", ":7070"), "gRPC listen address (FLEETD_LISTEN)")
+		reaperInterval = flag.Duration("reaper-interval", envDuration("FLEETD_REAPER_INTERVAL", 5*time.Second), "how often expired leases are reaped (FLEETD_REAPER_INTERVAL)")
+		devSeed        = flag.Bool("dev-seed", os.Getenv("FLEETD_DEV_SEED") == "true", "insert 3 fake devices for local testing (FLEETD_DEV_SEED=true)")
+	)
+	flag.Parse()
+
+	log := slog.New(slog.NewJSONHandler(os.Stderr, nil))
+
+	// ctx is cancelled on Ctrl-C (SIGINT) or SIGTERM (what Kubernetes sends).
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	lis, err := net.Listen("tcp", *listenAddr)
+	if err != nil {
+		return fmt.Errorf("listen on %s: %w", *listenAddr, err)
+	}
+	return controlplane.Run(ctx, controlplane.Config{
+		DatabaseURL:    *dbURL,
+		Listener:       lis,
+		ReaperInterval: *reaperInterval,
+		DevSeed:        *devSeed,
+		Log:            log,
+	})
+}
+
+// envOr returns the environment variable key, or def if it is unset.
+func envOr(key, def string) string {
+	if v, ok := os.LookupEnv(key); ok {
+		return v
+	}
+	return def
+}
+
+// envDuration is envOr for durations. An unparsable value exits with an
+// error rather than silently using the default.
+func envDuration(key string, def time.Duration) time.Duration {
+	v, ok := os.LookupEnv(key)
+	if !ok {
+		return def
+	}
+	d, err := time.ParseDuration(v)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "fleetd: %s=%q: %v\n", key, v, err)
+		os.Exit(2)
+	}
+	return d
 }

@@ -134,3 +134,34 @@ from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the plac
 - **`time.Ticker` vs `time.After` in a loop**: a Ticker is one timer reused for the whole loop and
   must be stopped (`defer ticker.Stop()`); it also keeps a steady cadence regardless of how long
   each pass takes.
+
+## Phase 1.5: gRPC server and `cmd/fleetd`
+
+- **`internal/server` handlers are thin**: convert proto to domain, call the scheduler or store,
+  convert back, map errors. All proto conversions are in `convert.go`; nothing below
+  `internal/server` imports generated code, so the domain stays free of protobuf.
+- **Error mapping (`errors.go`)**: ErrInvalidArgument -> INVALID_ARGUMENT, ErrNoDevice ->
+  RESOURCE_EXHAUSTED, ErrStaleToken -> FAILED_PRECONDITION, ErrLeaseNotFound / ErrDeviceNotFound
+  -> NOT_FOUND, context errors -> DEADLINE_EXCEEDED / CANCELED, anything else -> INTERNAL with a
+  generic message (details are logged, not leaked to clients). **Order matters:** ErrNoDevice is
+  checked before DeadlineExceeded because a timed-out Reserve wraps both.
+- **`internal/controlplane.Run` holds all wiring**, so `cmd/fleetd` (flags, signals) and the
+  end-to-end tests (Phase 3.5) run exactly the same startup and shutdown code. `cmd/fleetd` stays a
+  small `main` that parses config and calls `Run`.
+- **The caller creates the `net.Listener`** and passes it in. Tests listen on `127.0.0.1:0` (any free
+  port) and read the port back, with no race between "pick a port" and "bind it".
+- **Config via the standard `flag` package, with environment-variable defaults** (`FLEETD_*`). A flag
+  on the command line beats the env var. cobra is reserved for `fleetctl` (spec 12); fleetd has no
+  subcommands, so `flag` is enough. An unparsable duration env var exits with an error instead of
+  silently using the default.
+- **Graceful shutdown order**: `signal.NotifyContext` cancels ctx on SIGINT/SIGTERM ->
+  `GracefulStop` (finish in-flight RPCs, max `ShutdownTimeout`, then `Stop`) -> cancel background
+  loops -> `wg.Wait()` -> close the pool. Background loops use their own context
+  (`context.WithoutCancel(ctx)` + cancel) so the listener and reaper keep working while in-flight
+  RPCs drain, and stop only afterwards.
+- **`sync.WaitGroup.Go`** (new in Go 1.25) starts a goroutine and does Add/Done for you.
+- **gRPC reflection is registered** so `grpcurl` can list and call services without proto files.
+- **Logs are `log/slog` JSON** (spec 14); trace IDs come in Phase 8.
+- **`--dev-seed`** inserts three AVAILABLE `fake` devices (`fake-1..3`, host `dev-seed`). In Phase 3
+  this changes; see 3.3.
+- **No auth yet.** The spec allows a static bearer token; it was not requested for these phases.
