@@ -85,3 +85,36 @@ from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the plac
   locks the device, then locks and checks the lease (lock order from 1.1).
 - **Invalid lease IDs** (not a UUID) produce Postgres error 22P02; treated as `ErrLeaseNotFound`
   rather than a 500-style internal error. No UUID library needed.
+
+## Phase 1.3: waiting for a device (LISTEN/NOTIFY)
+
+- **NOTIFY is sent inside the transaction** that makes a device AVAILABLE (`TransitionDevice`).
+  Postgres only delivers it if that transaction commits, so a waiter is never woken for a change
+  that was rolled back.
+- **One dedicated connection, not from the pool** (`pgx.ConnectConfig` with the pool's settings).
+  A LISTEN belongs to its connection; borrowing a pool connection would either leak the LISTEN to
+  the next borrower or tie up a pool slot forever. It gets `application_name=fleetd-listener` so it
+  is identifiable in `pg_stat_activity` (and killable in tests).
+- **Fan-out with per-waiter channels, buffer 1, non-blocking send.** Each waiting Reserve has its
+  own `chan struct{}`; the listener does `select { case ch <- struct{}{}: default: }` to every one.
+  The listener can never block on a slow waiter, and a waiter that already has a pending wake-up
+  doesn't need a second one. Trade-off: every waiter wakes for every freed device ("thundering
+  herd"); all but one find nothing and wait again. Fine for tens of waiters; a per-model queue would
+  be the next step if it ever mattered.
+- **Subscribe before trying.** Reserve registers its channel *before* its attempt. Otherwise a
+  device freed between "attempt failed" and "start waiting" would be a lost wake-up.
+- **Belt and braces: `PollInterval` (default 2 s).** While waiting, Reserve also re-checks on a
+  timer. Notifications are lost while the listener is reconnecting; the listener also broadcasts
+  once after each (re)connect, but the poll bounds the worst case. Tests set it to 1 h to prove
+  wake-ups come from NOTIFY.
+- **On deadline Reserve returns an error wrapping both `ErrNoDevice` and the context error**
+  (`fmt.Errorf("%w: %w", ...)`, multiple `%w` since Go 1.20). The gRPC layer maps ErrNoDevice to
+  `RESOURCE_EXHAUSTED` as the spec says. With no deadline at all, Reserve waits until the client
+  cancels; clients should always set one (fleetctl will).
+- **No goroutine per waiter.** Waiting happens in the caller's own goroutine (the gRPC handler's),
+  in a `select` on ctx, wake channel and poll timer. `defer unsubscribe()` guarantees the waiter is
+  removed on every return path; `TestNoGoroutineLeak` checks both the waiter set and
+  `runtime.NumGoroutine()` (goleak would be nicer, but isn't an approved library).
+- **Listener reconnects with exponential backoff** (100 ms to 5 s, reset after a successful LISTEN).
+  `TestListenerReconnects` kills its backend with `pg_terminate_backend` and checks a waiter is
+  still woken.
