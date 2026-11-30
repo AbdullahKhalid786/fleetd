@@ -58,3 +58,30 @@ from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the plac
   per package). `FLEETD_TEST_DATABASE_URL` switches to an existing server without Docker.
   `testdb` is a normal package, but only `_test.go` files import it, so testcontainers never ends up
   in the fleetd binary.
+
+## Phase 1.2: Reserve, Renew, Release
+
+- **Reserve is one transaction**: `SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1` ordered by
+  `last_used_at NULLS FIRST, id`, then `TransitionDevice(AVAILABLE -> LEASED)` (bumps the token),
+  then `INSERT INTO leases`. `SKIP LOCKED` means concurrent Reserves don't queue behind one row;
+  each skips rows another transaction holds and takes the next device. `NULLS FIRST` puts
+  never-used devices first; `id` breaks ties so results are deterministic in tests.
+- **Label matching uses JSONB containment** (`labels @> $2::jsonb`): the device's labels must
+  contain every requested pair. Labels are sent as a JSON string because that is unambiguous for pgx.
+- **TTL in SQL**: `clock_timestamp() + make_interval(secs => $n)` with the TTL as float seconds, so
+  expiry is computed from Postgres time, never the fleetd host clock. 0 means default (30 min); negative
+  or > max (4 h) is `ErrInvalidArgument`. **Owner is required** (`ErrInvalidArgument` otherwise): a
+  lease without an owner is undebuggable.
+- **Added a 4th sentinel, `ErrInvalidArgument`**, beyond the three requested, so bad requests map to
+  gRPC `INVALID_ARGUMENT` instead of `INTERNAL`.
+- **Renew within the grace period is allowed.** A lease past `expires_at` but not yet reaped is
+  still the device's active lease (device still LEASED, nobody else can hold it), so accepting the
+  renew is safe and kinder to a slightly late client. Once the reaper ends it, renew returns
+  `ErrStaleToken`.
+- **Stale-token rule in one place** (`checkLease`): lease must be active (`released_at IS NULL`)
+  and the token must equal the lease's token. Because leaving LEASED always ends the lease, an
+  active lease implies the device is LEASED under that token, so no separate device check is needed.
+- **Release locks device first, then lease**: it reads the lease's `device_id` without a lock,
+  locks the device, then locks and checks the lease (lock order from 1.1).
+- **Invalid lease IDs** (not a UUID) produce Postgres error 22P02; treated as `ErrLeaseNotFound`
+  rather than a 500-style internal error. No UUID library needed.
