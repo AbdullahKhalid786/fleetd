@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"sync"
 	"testing"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/driver"
@@ -80,8 +81,8 @@ func TestCallsRecorded(t *testing.T) {
 		"probe esp-01", "reboot esp-01", "powercycle esp-01",
 		"flash esp-01", "console esp-01", "reboot esp-02",
 	}
-	if !slices.Equal(d.Calls, want) {
-		t.Errorf("Calls = %q, want %q", d.Calls, want)
+	if !slices.Equal(d.Calls(), want) {
+		t.Errorf("Calls = %q, want %q", d.Calls(), want)
 	}
 }
 
@@ -106,8 +107,8 @@ func TestRejectedCalls(t *testing.T) {
 				if !errors.Is(err, tc.wantErr) {
 					t.Errorf("err = %v, want %v", err, tc.wantErr)
 				}
-				if len(d.Calls) != 0 {
-					t.Errorf("Calls = %q, want none", d.Calls)
+				if len(d.Calls()) != 0 {
+					t.Errorf("Calls = %q, want none", d.Calls())
 				}
 			})
 		}
@@ -172,5 +173,40 @@ func TestDiscover(t *testing.T) {
 func TestName(t *testing.T) {
 	if got := New().Name(); got != "fake" {
 		t.Errorf("Name() = %q, want %q", got, "fake")
+	}
+}
+
+// TestConcurrentUse hammers one fake from many goroutines. Run with -race:
+// before the mutex this reported data races on broken and calls.
+func TestConcurrentUse(t *testing.T) {
+	d := New(esp1, esp2)
+	d.Break("esp-01", 100)
+	var wg sync.WaitGroup
+	for i := range 50 {
+		wg.Go(func() {
+			ctx := context.Background()
+			id := []string{"esp-01", "esp-02"}[i%2]
+			for range 20 {
+				_ = d.Probe(ctx, id)
+				_ = d.Reboot(ctx, id)
+				_ = d.Calls()
+			}
+			d.Break("esp-02", 1)
+		})
+	}
+	wg.Wait()
+	if got := len(d.Calls()); got != 50*20*2 {
+		t.Errorf("recorded %d calls, want %d", got, 50*20*2)
+	}
+	// 25 goroutines probed esp-01 500 times in total, more than its 100
+	// failures, so the counter must have reached zero exactly once, not gone negative.
+	failures := 0
+	for range 10 {
+		if d.Probe(context.Background(), "esp-01") != nil {
+			failures++
+		}
+	}
+	if failures != 0 {
+		t.Errorf("esp-01 still broken after 500 probes (100 failures): %d", failures)
 	}
 }

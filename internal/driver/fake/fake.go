@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/driver"
 )
@@ -12,18 +13,14 @@ import (
 // Compile-time check that *Driver implements driver.Driver.
 var _ driver.Driver = (*Driver)(nil)
 
-// Driver is an in-memory driver for tests.
-//
-// It is NOT safe for concurrent use: all methods read and write its fields
-// without locking. A mutex is added in Phase 2.
+// Driver is an in-memory driver for tests. It is safe for concurrent use:
+// mu guards broken and calls.
 type Driver struct {
-	devices []driver.DeviceInfo
-	broken  map[string]int // remaining probe failures per device ID
+	devices []driver.DeviceInfo // never modified after New, so no lock needed
 
-	// Calls records every device action in order, e.g. "probe esp-01".
-	// Calls that fail before acting (cancelled context, unknown ID) are
-	// not recorded.
-	Calls []string
+	mu     sync.Mutex
+	broken map[string]int // remaining probe failures per device ID
+	calls  []string       // every device action in order, e.g. "probe esp-01"
 }
 
 // New returns a fake driver that knows about the given devices.
@@ -37,7 +34,19 @@ func New(devices ...driver.DeviceInfo) *Driver {
 
 // Break makes the next n probes of device id fail.
 func (f *Driver) Break(id string, n int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	f.broken[id] = n
+}
+
+// Calls returns a copy of every device action so far, in order, e.g.
+// "probe esp-01". Calls that fail before acting (cancelled context,
+// unknown ID) are not recorded. It is a copy so the caller can read it
+// while other goroutines keep using the driver.
+func (f *Driver) Calls() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return slices.Clone(f.calls)
 }
 
 // Name returns "fake".
@@ -56,6 +65,8 @@ func (f *Driver) Probe(ctx context.Context, id string) error {
 	if err := f.record(ctx, "probe", id); err != nil {
 		return err
 	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	if f.broken[id] > 0 {
 		f.broken[id]--
 		return fmt.Errorf("probe %s: %w", id, driver.ErrNoResponse)
@@ -87,7 +98,8 @@ func (f *Driver) Console(ctx context.Context, id string) (io.ReadWriteCloser, er
 }
 
 // record checks the context and the device ID, then appends the action to
-// Calls. It returns an error, without recording, if either check fails.
+// the call log. It returns an error, without recording, if either check
+// fails.
 func (f *Driver) record(ctx context.Context, action, id string) error {
 	if err := ctx.Err(); err != nil {
 		return fmt.Errorf("%s %s: %w", action, id, err)
@@ -96,6 +108,8 @@ func (f *Driver) record(ctx context.Context, action, id string) error {
 	if !known {
 		return fmt.Errorf("%s %s: %w", action, id, driver.ErrUnknownDevice)
 	}
-	f.Calls = append(f.Calls, action+" "+id)
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, action+" "+id)
 	return nil
 }

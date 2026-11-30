@@ -56,8 +56,8 @@ func TestRecoverLadder(t *testing.T) {
 			if step != tc.wantStep {
 				t.Errorf("step = %q, want %q", step, tc.wantStep)
 			}
-			if !slices.Equal(d.Calls, tc.wantCalls) {
-				t.Errorf("Calls = %q\nwant    %q", d.Calls, tc.wantCalls)
+			if !slices.Equal(d.Calls(), tc.wantCalls) {
+				t.Errorf("Calls = %q\nwant    %q", d.Calls(), tc.wantCalls)
 			}
 		})
 	}
@@ -76,8 +76,8 @@ func TestRecoverUnknownDevice(t *testing.T) {
 	if step != "" {
 		t.Errorf("step = %q, want empty", step)
 	}
-	if len(d.Calls) != 0 {
-		t.Errorf("Calls = %q, want no steps attempted", d.Calls)
+	if len(d.Calls()) != 0 {
+		t.Errorf("Calls = %q, want no steps attempted", d.Calls())
 	}
 }
 
@@ -152,8 +152,8 @@ func TestRecoverCancelledMidLadder(t *testing.T) {
 	if step != "" {
 		t.Errorf("step = %q, want empty", step)
 	}
-	if slices.Contains(spy.Calls, "powercycle esp-01") {
-		t.Errorf("powercycle ran after cancellation: Calls = %q", spy.Calls)
+	if slices.Contains(spy.Calls(), "powercycle esp-01") {
+		t.Errorf("powercycle ran after cancellation: Calls = %q", spy.Calls())
 	}
 }
 
@@ -180,7 +180,7 @@ func TestRecoverSkipsFailedStep(t *testing.T) {
 		t.Fatalf("Recover = (%q, %v), want (powercycle, nil)", step, err)
 	}
 	want := []string{"probe esp-01", "reboot esp-01", "powercycle esp-01", "probe esp-01"}
-	if !slices.Equal(spy.Calls, want) {
-		t.Errorf("Calls = %q\nwant    %q", spy.Calls, want)
+	if !slices.Equal(spy.Calls(), want) {
+		t.Errorf("Calls = %q\nwant    %q", spy.Calls(), want)
 	}
 }

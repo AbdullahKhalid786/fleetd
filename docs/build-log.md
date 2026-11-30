@@ -165,3 +165,16 @@ from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the plac
 - **`--dev-seed`** inserts three AVAILABLE `fake` devices (`fake-1..3`, host `dev-seed`). In Phase 3
   this changes; see 3.3.
 - **No auth yet.** The spec allows a static bearer token; it was not requested for these phases.
+
+## Phase 2.1: concurrency-safe fake driver
+
+- **One `sync.Mutex` guards `broken` and the call log.** `devices` is set once in `New` and never
+  written again, so it needs no lock (immutable after construction).
+- **Breaking API change: `Calls` is now a method returning a copy, not an exported field.** An
+  exported slice can't be protected by a mutex; any reader could race with writers. Returning a
+  clone means callers can inspect it while other goroutines keep using the driver. Tests were
+  updated (`d.Calls` -> `d.Calls()`).
+- **The lock is never held while calling out**: `record` and `Probe` lock only around the map/slice
+  updates. Holding a mutex across a slow call (like a real serial operation) would serialise every
+  device behind one lock.
+- `TestConcurrentUse` hammers one fake from 50 goroutines; under `-race` it fails without the mutex.
