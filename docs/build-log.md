@@ -243,3 +243,44 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
 - **`recovery_step` is `"none"`** when the device was already healthy, rather than `""`, so "healthy,
   no step needed" can't be confused with "field not set". It doubles as the `step` label for the
   Phase 8 metric `fleetd_recovery_total{step,result}`.
+
+## Phase 3.2: the agent (`internal/agent`, `cmd/fleet-agent`)
+
+- **Config** is YAML (`gopkg.in/yaml.v3`) decoded with `KnownFields(true)`, so a typo such as
+  `heartbeat_intreval` is an error instead of being silently ignored. All problems are collected
+  and reported together. `state_file` is required (where fencing tokens persist). The CLAUDE.md rule
+  is enforced in config validation: any non-fake driver must use a `/dev/serial/by-id/...` path;
+  `/dev/ttyACM0` is rejected. Durations like `10s` parse directly into `time.Duration`.
+- **Driver registry**: `driverFactories map[string]driverFactory`, one constructor per driver name.
+  Devices are grouped by driver and **one driver instance serves all its devices** (a real ESP32
+  driver will want to share uhubctl/esptool state). Only `fake` exists now; Phases 4–6 add entries.
+- **Fencing (`fencing.go`)**: highest token per device, `token < highest` is rejected, equal is
+  allowed (one lease sends several commands with the same token). **A higher token is written to
+  disk before the command runs**; if saving fails the command is refused, because acting without a
+  durable fence would let an older token through after a restart. Saving is atomic: write a temp
+  file in the same directory, `fsync`, `rename` over the old one. A crash leaves the old or new file,
+  never a torn one. A corrupt state file stops the agent from starting rather than silently resetting
+  every fence.
+- **Fence check happens after taking the device lock.** Checking first would let a command admitted
+  with token 5 wait for the lock, get overtaken by token 7, then run anyway after it.
+- **One `sync.Mutex` per device** serialises hardware access. Heartbeat probes use `TryLock` and skip
+  a busy device for that round: probing a device mid-reflash would fail and look like a fault.
+  (`TryLock` is usually a smell; here "skip if busy" is exactly the semantics we want.)
+- **Commands run on the agent's lifetime context, not the stream's.** If the stream breaks mid-
+  recovery the ladder keeps going, and the result is sent on whichever stream is current when it
+  finishes (`sendCurrent`). If there is none, the result is dropped and fleetd times out and retries;
+  Recover is safe to repeat (a second run just probes healthy and reports `"none"`). A
+  `sync.WaitGroup` (`commands`) lets `Run` wait for running commands at shutdown.
+- **Shutdown is never reported as failure.** If a command fails only because the agent is shutting
+  down (context cancelled), no result is sent. Reporting FAILED for an interrupted Recover would
+  make fleetd quarantine a device that may be fine.
+- **Reconnect**: exponential backoff from `reconnect_min` (500 ms) doubling to `reconnect_max` (30 s),
+  with ±20% jitter so many agents don't reconnect in lockstep after a fleetd restart; reset after a
+  session that lasted longer than `reconnect_max`. Every new stream starts with `Hello`.
+- **Concurrent Sends are not allowed on a gRPC stream**, but one Send concurrent with one Recv is.
+  The heartbeat goroutine and command goroutines all send, so `session.send` holds a mutex; the
+  receive loop needs none.
+- **Probes run sequentially in each heartbeat round.** With 4 devices x 5 s probe timeout a slow
+  round could exceed the 10 s interval; parallel probes are an easy later change if real hardware
+  needs it.
+- Results for `ConsoleOpen/Data/Close` are `NOT_SUPPORTED` until the Phase 7 relay.
