@@ -1,0 +1,106 @@
+syntax = "proto3";
+
+package fleetd.v1;
+
+option go_package = "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1;fleetdv1";
+
+// AgentService is used by fleet-agent. The agent dials out to fleetd and
+// keeps one long-lived Connect stream open.
+service AgentService {
+  // Connect carries everything between one agent and fleetd. Requests flow
+  // agent -> fleetd, responses flow fleetd -> agent.
+  rpc Connect(stream ConnectRequest) returns (stream ConnectResponse);
+}
+
+// ConnectRequest is a message from the agent to fleetd.
+message ConnectRequest {
+  oneof msg {
+    // Sent first on every (re)connect.
+    Hello hello = 1;
+    Heartbeat heartbeat = 2;
+    CommandResult command_result = 3;
+    ConsoleOutput console_output = 4;
+  }
+}
+
+// ConnectResponse is a message from fleetd to the agent.
+message ConnectResponse {
+  oneof msg {
+    Command command = 1;
+  }
+}
+
+// AgentDevice is a device as the agent sees it. State and fencing are
+// owned by fleetd, so they are not here.
+message AgentDevice {
+  string id = 1;
+  string model = 2;
+  map<string, string> labels = 3;
+}
+
+message Hello {
+  string host_id = 1;
+  repeated AgentDevice devices = 2;
+}
+
+message Heartbeat {
+  repeated DeviceHealth health = 1;
+}
+
+message DeviceHealth {
+  string device_id = 1;
+  bool healthy = 2;
+  // Probe error, empty when healthy.
+  string error = 3;
+}
+
+message CommandResult {
+  string command_id = 1;
+  bool success = 2;
+  // Empty on success. Includes stale fencing token rejections.
+  string error = 3;
+}
+
+// ConsoleOutput carries bytes read from a device's console.
+message ConsoleOutput {
+  string device_id = 1;
+  bytes data = 2;
+}
+
+// Command asks the agent to act on one device. The agent rejects it if
+// fencing_token is lower than the highest token it has seen for the device.
+message Command {
+  string command_id = 1;
+  string device_id = 2;
+  int64 fencing_token = 3;
+  oneof action {
+    Reboot reboot = 4;
+    PowerCycle power_cycle = 5;
+    Flash flash = 6;
+    ConsoleOpen console_open = 7;
+    ConsoleData console_data = 8;
+    ConsoleClose console_close = 9;
+  }
+}
+
+message Reboot {}
+
+message PowerCycle {}
+
+message Flash {
+  // If empty, the agent flashes its locally stored golden image for the
+  // device's type; recovery uses this. This meaning exists only on this
+  // internal command, never on the user-facing FlashRequest. If non-empty, it is user firmware
+  // and expected to be small (ESP32, a few MB). Large OS images never go
+  // over gRPC: they are pre-staged on the agent host.
+  bytes image = 1;
+}
+
+message ConsoleOpen {}
+
+// ConsoleData carries bytes to write to the device's console.
+message ConsoleData {
+  bytes data = 1;
+}
+
+message ConsoleClose {}

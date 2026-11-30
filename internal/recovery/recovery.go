@@ -15,6 +15,9 @@ var ErrQuarantine = errors.New("all recovery steps failed")
 // Recover tries to bring device id back to health using d, escalating
 // through reboot, power-cycle and reflash (writing golden).
 //
+// golden may be nil, meaning "use the agent's local golden image"; fleetd
+// always passes nil (docs/spec.md sections 8 and 9).
+//
 // It returns the name of the step after which the device probed healthy,
 // or "" if it was already healthy. If every step fails it returns an error
 // wrapping ErrQuarantine. If ctx is cancelled, or the device is unknown to

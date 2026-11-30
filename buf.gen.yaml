@@ -1,9 +1,4 @@
 version: v2
-managed:
-  enabled: true
-  override:
-    - file_option: go_package_prefix
-      value: github.com/AbdullahKhalid786/fleetd/gen
 plugins:
   - local: protoc-gen-go
     out: gen

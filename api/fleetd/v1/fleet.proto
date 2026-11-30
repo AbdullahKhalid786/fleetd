@@ -1,0 +1,129 @@
+syntax = "proto3";
+
+package fleetd.v1;
+
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1;fleetdv1";
+
+// FleetService is the API used by developers (fleetctl) and CI jobs.
+service FleetService {
+  // ListDevices returns every device known to fleetd.
+  rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+  // Reserve leases a free device matching model and labels. If none is free
+  // it waits until the request deadline, then fails with RESOURCE_EXHAUSTED.
+  rpc Reserve(ReserveRequest) returns (ReserveResponse);
+  // Renew extends an active lease. The fencing token must match.
+  rpc Renew(RenewRequest) returns (RenewResponse);
+  // Release ends a lease; the device is cleaned (recovered) before reuse.
+  rpc Release(ReleaseRequest) returns (ReleaseResponse);
+  // Flash writes user firmware to a leased device and streams progress.
+  rpc Flash(FlashRequest) returns (stream FlashResponse);
+  // Console is an interactive byte stream to a leased device. The first
+  // request must be a ConsoleStart; later requests carry data.
+  rpc Console(stream ConsoleRequest) returns (stream ConsoleResponse);
+}
+
+// DeviceState mirrors internal/fleet.State.
+enum DeviceState {
+  DEVICE_STATE_UNSPECIFIED = 0;
+  DEVICE_STATE_AVAILABLE = 1;
+  DEVICE_STATE_LEASED = 2;
+  DEVICE_STATE_RECOVERING = 3;
+  DEVICE_STATE_QUARANTINED = 4;
+  DEVICE_STATE_OFFLINE = 5;
+}
+
+message Device {
+  string id = 1;
+  string model = 2;
+  string host_id = 3;
+  map<string, string> labels = 4;
+  DeviceState state = 5;
+  int32 consecutive_failures = 6;
+}
+
+message Lease {
+  string lease_id = 1;
+  string device_id = 2;
+  string owner = 3;
+  // fencing_token must accompany every command on this lease.
+  int64 fencing_token = 4;
+  google.protobuf.Timestamp created_at = 5;
+  google.protobuf.Timestamp expires_at = 6;
+}
+
+message ListDevicesRequest {}
+
+message ListDevicesResponse {
+  repeated Device devices = 1;
+}
+
+message ReserveRequest {
+  string model = 1;
+  // Every label listed here must match the device's labels.
+  map<string, string> labels = 2;
+  // Lease length. Default 30 min, max 4 h.
+  google.protobuf.Duration ttl = 3;
+  string owner = 4;
+}
+
+message ReserveResponse {
+  Lease lease = 1;
+}
+
+message RenewRequest {
+  string lease_id = 1;
+  int64 fencing_token = 2;
+  google.protobuf.Duration ttl = 3;
+}
+
+message RenewResponse {
+  Lease lease = 1;
+}
+
+message ReleaseRequest {
+  string lease_id = 1;
+  int64 fencing_token = 2;
+  // mark_dirty forces a reflash during cleanup.
+  bool mark_dirty = 3;
+}
+
+message ReleaseResponse {}
+
+message FlashRequest {
+  string lease_id = 1;
+  int64 fencing_token = 2;
+  // User firmware. Required: fleetd rejects an empty image with
+  // INVALID_ARGUMENT. (To restore the golden image, use
+  // Release with mark_dirty = true.) Expected to be small (ESP32, a few MB);
+  // it is sent in a single message, so it must fit gRPC's message size limit.
+  bytes image = 3;
+}
+
+message FlashResponse {
+  // Human-readable stage, e.g. "writing", "verifying", "done".
+  string stage = 1;
+  // 0 to 100.
+  uint32 percent = 2;
+}
+
+// ConsoleStart opens a console session. It must be the first ConsoleRequest.
+message ConsoleStart {
+  string lease_id = 1;
+  int64 fencing_token = 2;
+}
+
+message ConsoleRequest {
+  oneof msg {
+    ConsoleStart start = 1;
+    // Bytes typed by the user, sent to the device.
+    bytes data = 2;
+  }
+}
+
+message ConsoleResponse {
+  // Bytes received from the device.
+  bytes data = 1;
+}
