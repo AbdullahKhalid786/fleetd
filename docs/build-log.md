@@ -178,3 +178,48 @@ from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the plac
   updates. Holding a mutex across a slow call (like a real serial operation) would serialise every
   device behind one lock.
 - `TestConcurrentUse` hammers one fake from 50 goroutines; under `-race` it fails without the mutex.
+
+## Phase 2.2: property test
+
+`internal/scheduler/property_test.go`, run with `make property` (verbose, prints the summary). It also
+runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
+
+- **Shape**: 10,000 operations from 50 goroutines over 20 devices on a testcontainers Postgres. TTLs
+  100–400 ms, grace 50 ms, reaper every 20 ms, so leases really do expire during the run.
+- **Operation mix**: reserve 35%, renew 20%, release 20% (25% of them dirty), let-expire 10%,
+  paused client 10%, wrong token 5%. A *paused client* forgets about its lease until the database
+  shows it has ended (released or reaped), then tries Renew or Release with the old token, which
+  must be rejected. Waiting on the DB instead of sleeping a fixed time makes the check deterministic
+  even when a restart pauses the reaper.
+- **"Recovery" is simulated** by a loop that moves RECOVERING devices back to AVAILABLE, because the
+  real recovery (Phase 3) needs agents. Without it the pool would drain after 20 leases.
+- **Restarts**: an `instance` is one "fleetd process" (its own pgx pool, scheduler, listener, reaper,
+  recovery loop). At 20/40/60/80% of operations the instance is stopped (context cancelled, so
+  in-flight transactions roll back like a crash; goroutines joined; pool closed), there's 50 ms
+  downtime, and a new instance starts on the same database. 4 restarts; the test fails if fewer than 3
+  happened. Workers wait for a live instance before *counting* an operation (otherwise the downtime
+  burned thousands of ops on instant failures); operations in flight at the crash still fail, which is
+  the realistic part.
+- **Invariants checked continuously** (every 25 ms, each a single SQL statement so it sees one
+  consistent snapshot) and again at the end:
+  1. no device has two active leases;
+  2. a device is LEASED **iff** it has an active lease;
+  3. an active lease's token equals its device's current token.
+- **History invariants at the end**:
+  4. ordering each device's leases by token, every lease starts strictly after the previous one was
+     released (no overlap; tokens increase in real time; this is why `clock_timestamp()` is used);
+  5. each device's token equals 2 x (leases issued) - (1 if one is active): the token moved exactly
+     once on entering and once on leaving LEASED, never otherwise.
+- **In-test bookkeeping**: every issued token is recorded per device. A token issued twice is a
+  violation. If Renew/Release *succeeds* with token t on a device for which the test already holds a
+  newer issued token, a stale token was accepted, which is a violation. Wrong tokens (token-1..-3) must
+  always be rejected. (Bookkeeping doesn't check issue *order*, because a goroutine can be descheduled
+  between commit and recording; the SQL history check covers order instead.)
+- **Pool size 30 for the test instance**: the pgxpool default (8 conns) starved 50 workers and most
+  Reserves timed out waiting for a connection, which made the run meaningless. The first version
+  "passed" with 8,434 failed reserves; the summary's per-outcome counts are there to catch exactly
+  that. A typical run now: ~3,100 leases, ~650 paused-client rejections, ~300 wrong-token rejections,
+  violations=0.
+- Remaining "error (restart or deadline)" outcomes (~350 of 10,000) are Reserve's 500 ms deadline
+  expiring mid-transaction under `-race` load, plus transactions killed by restarts. They are expected
+  and not violations.
