@@ -170,3 +170,17 @@ func TestSetLabel(t *testing.T) {
 		t.Errorf("Labels = %v, want %v", d.Labels, want)
 	}
 }
+
+func TestParseState(t *testing.T) {
+	for _, s := range []State{Available, Leased, Recovering, Quarantined, Offline} {
+		got, err := ParseState(s.String())
+		if err != nil || got != s {
+			t.Errorf("ParseState(%q) = %v, %v; want %v", s.String(), got, err, s)
+		}
+	}
+	for _, bad := range []string{"", "UNKNOWN", "available", "State(9)"} {
+		if _, err := ParseState(bad); !errors.Is(err, ErrUnknownState) {
+			t.Errorf("ParseState(%q) err = %v, want ErrUnknownState", bad, err)
+		}
+	}
+}

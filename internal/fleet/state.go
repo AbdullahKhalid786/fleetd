@@ -39,6 +39,17 @@ func (s State) String() string {
 	}
 }
 
+// ParseState converts a name produced by String back into a State. It is
+// used when reading the state column from the database.
+func ParseState(name string) (State, error) {
+	for _, s := range []State{Available, Leased, Recovering, Quarantined, Offline} {
+		if s.String() == name {
+			return s, nil
+		}
+	}
+	return Unknown, fmt.Errorf("parse state %q: %w", name, ErrUnknownState)
+}
+
 // transitions lists, for each state, the states it may move to.
 // It mirrors the table in docs/spec.md section 5 exactly; anything
 // not listed here is illegal.

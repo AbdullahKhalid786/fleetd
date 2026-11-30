@@ -9,6 +9,10 @@ import (
 // table. Check for it with errors.Is.
 var ErrIllegalTransition = errors.New("illegal state transition")
 
+// ErrUnknownState is returned by ParseState for a name that is not a
+// real state ("UNKNOWN" included: it is never stored).
+var ErrUnknownState = errors.New("unknown state")
+
 // TransitionError describes a rejected state change. Use errors.As to get
 // at its fields.
 type TransitionError struct {
