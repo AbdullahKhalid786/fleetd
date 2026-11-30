@@ -118,3 +118,19 @@ from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the plac
 - **Listener reconnects with exponential backoff** (100 ms to 5 s, reset after a successful LISTEN).
   `TestListenerReconnects` kills its backend with `pg_terminate_backend` and checks a waiter is
   still woken.
+
+## Phase 1.4: reaper
+
+- **`ExpireLeases` is exported and separate from `RunReaper`.** Tests (and the reconciler later)
+  call one pass directly; `RunReaper` is only the loop: run once immediately (so leases that
+  expired while fleetd was down are reaped at startup), then on every `time.Ticker` tick, until ctx
+  is cancelled. Errors are logged and retried on the next tick; one bad pass never kills the loop.
+- **One transaction per pass**, as requested. Candidates are found without locks, sorted by
+  device ID; then each device is locked (device-first order) and its lease **re-checked**, because
+  between the candidate query and the lock it may have been renewed or released. All comparisons
+  use `clock_timestamp()`, never the fleetd clock. Trade-off: if one device fails, the whole pass
+  rolls back and is retried 5 s later; with tens of devices that's simpler than per-device
+  transactions and still correct.
+- **`time.Ticker` vs `time.After` in a loop**: a Ticker is one timer reused for the whole loop and
+  must be stopped (`defer ticker.Stop()`); it also keeps a steady cadence regardless of how long
+  each pass takes.
