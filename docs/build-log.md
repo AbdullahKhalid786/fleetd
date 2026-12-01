@@ -330,3 +330,30 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
   real Hello -> RECOVERING -> Recover -> AVAILABLE path. Verified by hand against Docker Postgres.
 - slog's JSON handler prints integer-kinded types as numbers even if they have `String()`, so state
   and status values are logged with `.String()` explicitly.
+
+## Phase 3.4: reconciler
+
+- **`reconcile.Reconciler.RunOnce`** reads all devices and the AgentServer's host reports and applies
+  spec 10's rules (listed in its doc comment). Every move is guarded on the state the decision was
+  based on (`store.Move(id, d.State, to)`), so a concurrent change (a Reserve, the recoverer) wins and
+  the reconciler simply re-evaluates next pass. That's what "level-triggered" buys: no event has to be
+  delivered exactly once; the next pass sees the truth.
+- **"Silent" is measured from the last message of any kind**, heartbeats included. A host that has
+  not been heard from since fleetd started is measured from fleetd's start time, so after a fleetd
+  restart a host that never comes back still goes OFFLINE after 60 s, and hosts that do come back get
+  the full 60 s to reconnect first. A **brief disconnect is tolerated**: a disconnected host stays
+  "not silent" until 60 s pass, so a network blip doesn't flip devices OFFLINE (and, for a LEASED
+  device, revoke the lease).
+- **"Not reported" only counts while the agent is connected.** The inventory is the device list from
+  the latest Hello; a device missing from a *live* agent's inventory goes OFFLINE immediately.
+- **QUARANTINED is left alone**, even when its host is silent: the table has no QUARANTINED -> OFFLINE
+  edge, and only an admin action should change it.
+- **"LEASED with expired lease -> RECOVERING" reuses `scheduler.ExpireLeases`** (via a one-method
+  `LeaseExpirer` interface) instead of re-implementing it, so the rule, grace period and locking
+  are identical to the reaper's. The reaper (5 s) usually gets there first; the reconciler is the
+  safety net.
+- **`HostReport` lives in `reconcile`**; `server.AgentServer.Reports()` returns
+  `[]reconcile.HostReport` and so satisfies `reconcile.Reporter`. Dependency direction: server ->
+  reconcile (for one plain struct), never reconcile -> server.
+- **Testable time**: the Reconciler has a `now func() time.Time` field (defaults to `time.Now`) that
+  tests replace, so "silent for 2 minutes" is tested without sleeping.

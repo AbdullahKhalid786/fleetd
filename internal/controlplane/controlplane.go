@@ -27,13 +27,15 @@ type Config struct {
 	DatabaseURL string
 	// Listener is where the gRPC server accepts connections. The caller
 	// creates it so tests can listen on 127.0.0.1:0 and learn the port.
-	Listener         net.Listener
-	Scheduler        scheduler.Config
-	ReaperInterval   time.Duration // default 5s
-	RecoveryInterval time.Duration // how often RECOVERING devices are scanned; default 1s
-	RecoveryTimeout  time.Duration // how long one Recover command may take; default 11m
-	ShutdownTimeout  time.Duration // default 10s; then in-flight RPCs are cut off
-	Log              *slog.Logger
+	Listener          net.Listener
+	Scheduler         scheduler.Config
+	ReaperInterval    time.Duration // default 5s
+	RecoveryInterval  time.Duration // how often RECOVERING devices are scanned; default 1s
+	RecoveryTimeout   time.Duration // how long one Recover command may take; default 11m
+	ReconcileInterval time.Duration // default 15s
+	AgentSilence      time.Duration // a host silent this long goes OFFLINE; default 60s
+	ShutdownTimeout   time.Duration // default 10s; then in-flight RPCs are cut off
+	Log               *slog.Logger
 }
 
 func (c Config) withDefaults() Config {
@@ -85,6 +87,8 @@ func Run(ctx context.Context, cfg Config) error {
 	agents := server.NewAgentServer(pool, log)
 	recoverer := reconcile.NewRecoverer(pool, agents, log, cfg.RecoveryInterval, cfg.RecoveryTimeout)
 	wg.Go(func() { recoverer.Run(bgCtx) })
+	reconciler := reconcile.NewReconciler(pool, agents, sched, log, cfg.ReconcileInterval, cfg.AgentSilence)
+	wg.Go(func() { reconciler.Run(bgCtx) })
 
 	grpcServer := grpc.NewServer()
 	fleetdv1.RegisterFleetServiceServer(grpcServer, server.NewFleetServer(pool, sched, log))

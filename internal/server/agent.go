@@ -18,6 +18,7 @@ import (
 
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
 	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
+	"github.com/AbdullahKhalid786/fleetd/internal/reconcile"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
 )
 
@@ -49,9 +50,9 @@ type AgentServer struct {
 
 // hostState is what fleetd knows about one agent host.
 type hostState struct {
-	session   *agentSession // nil while disconnected
-	lastSeen  time.Time     // last message of any kind
-	inventory []string      // device IDs from the most recent Hello
+	session   *agentSession     // nil while disconnected
+	lastSeen  time.Time         // last message of any kind
+	inventory []store.NewDevice // devices from the most recent Hello
 }
 
 // agentSession is one open Connect stream.
@@ -144,8 +145,8 @@ func (s *AgentServer) Connect(stream agentStream) error {
 
 // registerDevices upserts the Hello's devices. New devices start in
 // RECOVERING so they are cleaned before anyone can lease them.
-func (s *AgentServer) registerDevices(ctx context.Context, hello *fleetdv1.Hello) ([]string, error) {
-	var ids []string
+func (s *AgentServer) registerDevices(ctx context.Context, hello *fleetdv1.Hello) ([]store.NewDevice, error) {
+	var inventory []store.NewDevice
 	for _, d := range hello.GetDevices() {
 		nd := store.NewDevice{ID: d.GetId(), Model: d.GetModel(), HostID: hello.GetHostId(), Labels: d.GetLabels()}
 		inserted, err := store.UpsertReportedDevice(ctx, s.pool, nd)
@@ -155,12 +156,12 @@ func (s *AgentServer) registerDevices(ctx context.Context, hello *fleetdv1.Hello
 		if inserted {
 			s.log.Info("new device registered", "device", nd.ID, "host", nd.HostID)
 		}
-		ids = append(ids, nd.ID)
+		inventory = append(inventory, nd)
 	}
-	return ids, nil
+	return inventory, nil
 }
 
-func (s *AgentServer) attach(sess *agentSession, inventory []string) {
+func (s *AgentServer) attach(sess *agentSession, inventory []store.NewDevice) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	h := s.hosts[sess.host]
@@ -297,24 +298,14 @@ func (s *AgentServer) Connected(host string) bool {
 	return h != nil && h.session != nil
 }
 
-// HostReport is the reconciler's view of one agent host.
-type HostReport struct {
-	HostID    string
-	Connected bool
-	// LastSeen is the last message from the host, or the time fleetd
-	// started if it hasn't been heard from since (so a host that never
-	// reconnects after a fleetd restart still times out).
-	LastSeen time.Time
-	Devices  []string // device IDs from the latest Hello
-}
-
-// Reports returns the current state of every host heard from since start.
-func (s *AgentServer) Reports() []HostReport {
+// Reports returns the current state of every host heard from since fleetd
+// started (reconcile.Reporter).
+func (s *AgentServer) Reports() []reconcile.HostReport {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	var out []HostReport
+	var out []reconcile.HostReport
 	for id, h := range s.hosts {
-		out = append(out, HostReport{
+		out = append(out, reconcile.HostReport{
 			HostID:    id,
 			Connected: h.session != nil,
 			LastSeen:  h.lastSeen,
@@ -324,7 +315,8 @@ func (s *AgentServer) Reports() []HostReport {
 	return out
 }
 
-// Started is when this AgentServer was created (fleetd start).
+// Started is when this AgentServer was created, i.e. when fleetd started.
+// A host not heard from since then counts as silent from this moment.
 func (s *AgentServer) Started() time.Time { return s.started }
 
 func newCommandID() string {
