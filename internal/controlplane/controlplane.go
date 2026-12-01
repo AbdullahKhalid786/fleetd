@@ -16,7 +16,7 @@ import (
 	"google.golang.org/grpc/reflection"
 
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
-	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
+	"github.com/AbdullahKhalid786/fleetd/internal/reconcile"
 	"github.com/AbdullahKhalid786/fleetd/internal/scheduler"
 	"github.com/AbdullahKhalid786/fleetd/internal/server"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
@@ -27,17 +27,26 @@ type Config struct {
 	DatabaseURL string
 	// Listener is where the gRPC server accepts connections. The caller
 	// creates it so tests can listen on 127.0.0.1:0 and learn the port.
-	Listener        net.Listener
-	Scheduler       scheduler.Config
-	ReaperInterval  time.Duration // default 5s
-	ShutdownTimeout time.Duration // default 10s; then in-flight RPCs are cut off
-	DevSeed         bool          // insert 3 fake devices for local testing
-	Log             *slog.Logger
+	Listener         net.Listener
+	Scheduler        scheduler.Config
+	ReaperInterval   time.Duration // default 5s
+	RecoveryInterval time.Duration // how often RECOVERING devices are scanned; default 1s
+	RecoveryTimeout  time.Duration // how long one Recover command may take; default 11m
+	ShutdownTimeout  time.Duration // default 10s; then in-flight RPCs are cut off
+	Log              *slog.Logger
 }
 
 func (c Config) withDefaults() Config {
 	if c.ReaperInterval == 0 {
 		c.ReaperInterval = 5 * time.Second
+	}
+	if c.RecoveryInterval == 0 {
+		c.RecoveryInterval = time.Second
+	}
+	if c.RecoveryTimeout == 0 {
+		// Longer than the agent's own 10 minute command timeout, so the
+		// agent reports a failure before fleetd gives up waiting.
+		c.RecoveryTimeout = 11 * time.Minute
 	}
 	if c.ShutdownTimeout == 0 {
 		c.ShutdownTimeout = 10 * time.Second
@@ -62,11 +71,6 @@ func Run(ctx context.Context, cfg Config) error {
 	if err := store.Migrate(ctx, pool); err != nil {
 		return err
 	}
-	if cfg.DevSeed {
-		if err := seedDevDevices(ctx, pool); err != nil {
-			return err
-		}
-	}
 
 	listener := scheduler.NewListener(pool, log)
 	sched := scheduler.New(pool, listener, cfg.Scheduler)
@@ -78,8 +82,13 @@ func Run(ctx context.Context, cfg Config) error {
 	wg.Go(func() { listener.Run(bgCtx) })
 	wg.Go(func() { sched.RunReaper(bgCtx, cfg.ReaperInterval, log) })
 
+	agents := server.NewAgentServer(pool, log)
+	recoverer := reconcile.NewRecoverer(pool, agents, log, cfg.RecoveryInterval, cfg.RecoveryTimeout)
+	wg.Go(func() { recoverer.Run(bgCtx) })
+
 	grpcServer := grpc.NewServer()
 	fleetdv1.RegisterFleetServiceServer(grpcServer, server.NewFleetServer(pool, sched, log))
+	fleetdv1.RegisterAgentServiceServer(grpcServer, agents)
 	reflection.Register(grpcServer) // lets grpcurl discover the services
 
 	serveErr := make(chan error, 1)
@@ -94,6 +103,7 @@ func Run(ctx context.Context, cfg Config) error {
 		runErr = fmt.Errorf("grpc serve: %w", err)
 	}
 
+	agents.Shutdown() // agent streams never end on their own
 	gracefulStop(grpcServer, cfg.ShutdownTimeout, log)
 	stopBackground()
 	wg.Wait()
@@ -117,16 +127,4 @@ func gracefulStop(s *grpc.Server, timeout time.Duration, log *slog.Logger) {
 		s.Stop()
 		<-done
 	}
-}
-
-// seedDevDevices inserts three AVAILABLE fake devices for local manual
-// testing. Existing devices are left unchanged.
-func seedDevDevices(ctx context.Context, db store.DBTX) error {
-	for _, id := range []string{"fake-1", "fake-2", "fake-3"} {
-		nd := store.NewDevice{ID: id, Model: "fake", HostID: "dev-seed", Labels: map[string]string{"seed": "true"}}
-		if _, err := store.InsertDevice(ctx, db, nd, fleet.Available); err != nil {
-			return fmt.Errorf("dev seed: %w", err)
-		}
-	}
-	return nil
 }

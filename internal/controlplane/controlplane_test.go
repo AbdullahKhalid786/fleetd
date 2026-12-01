@@ -18,8 +18,8 @@ import (
 
 func TestMain(m *testing.M) { os.Exit(testdb.Main(m)) }
 
-// TestRunServesAndShutsDown starts fleetd with --dev-seed, lists the seeded
-// devices over gRPC, then cancels the context and expects a clean exit.
+// TestRunServesAndShutsDown starts fleetd, calls it over gRPC, then cancels
+// the context and expects a clean exit. (Agents are covered by test/e2e.)
 func TestRunServesAndShutsDown(t *testing.T) {
 	lis, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -31,7 +31,6 @@ func TestRunServesAndShutsDown(t *testing.T) {
 		done <- Run(ctx, Config{
 			DatabaseURL: testdb.NewURL(t),
 			Listener:    lis,
-			DevSeed:     true,
 			Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
 		})
 	}()
@@ -43,17 +42,16 @@ func TestRunServesAndShutsDown(t *testing.T) {
 	defer conn.Close()
 	client := fleetdv1.NewFleetServiceClient(conn)
 
-	var devices []*fleetdv1.Device
+	var err2 error
 	deadline := time.Now().Add(10 * time.Second)
-	for len(devices) != 3 && time.Now().Before(deadline) {
-		res, err := client.ListDevices(ctx, &fleetdv1.ListDevicesRequest{})
-		if err == nil {
-			devices = res.GetDevices()
+	for time.Now().Before(deadline) {
+		if _, err2 = client.ListDevices(ctx, &fleetdv1.ListDevicesRequest{}); err2 == nil {
+			break
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
-	if len(devices) != 3 {
-		t.Fatalf("seeded devices = %v, want 3", devices)
+	if err2 != nil {
+		t.Fatalf("ListDevices never succeeded: %v", err2)
 	}
 
 	cancel()

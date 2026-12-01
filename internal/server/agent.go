@@ -1,0 +1,334 @@
+package server
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"log/slog"
+	"slices"
+	"sync"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgxpool"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
+	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
+	"github.com/AbdullahKhalid786/fleetd/internal/store"
+)
+
+// ErrAgentNotConnected means the target host has no open Connect stream,
+// or it closed before the command's result arrived.
+var ErrAgentNotConnected = errors.New("agent not connected")
+
+type agentStream = grpc.BidiStreamingServer[fleetdv1.ConnectRequest, fleetdv1.ConnectResponse]
+
+// AgentServer implements fleetdv1.AgentServiceServer. It keeps a registry
+// of agents (one per host), turns their Hellos and Heartbeats into database
+// updates, and lets other parts of fleetd send them commands and wait for
+// the results (Dispatch).
+//
+// The registry is in memory and lost on restart, which is fine: agents
+// reconnect and send Hello again, and everything durable is in Postgres.
+type AgentServer struct {
+	fleetdv1.UnimplementedAgentServiceServer
+	pool    *pgxpool.Pool
+	log     *slog.Logger
+	started time.Time
+
+	shutdownOnce sync.Once
+	shutdown     chan struct{}
+
+	mu    sync.Mutex
+	hosts map[string]*hostState
+}
+
+// hostState is what fleetd knows about one agent host.
+type hostState struct {
+	session   *agentSession // nil while disconnected
+	lastSeen  time.Time     // last message of any kind
+	inventory []string      // device IDs from the most recent Hello
+}
+
+// agentSession is one open Connect stream.
+type agentSession struct {
+	host   string
+	stream agentStream
+	sendMu sync.Mutex // one Send at a time on a gRPC stream
+
+	mu      sync.Mutex
+	pending map[string]chan *fleetdv1.CommandResult // command_id -> waiter
+
+	replaced chan struct{} // closed when a newer stream for the host takes over
+	done     chan struct{} // closed when this stream has ended
+}
+
+// NewAgentServer returns an AgentServer.
+func NewAgentServer(pool *pgxpool.Pool, log *slog.Logger) *AgentServer {
+	return &AgentServer{
+		pool:     pool,
+		log:      log,
+		started:  time.Now(),
+		shutdown: make(chan struct{}),
+		hosts:    map[string]*hostState{},
+	}
+}
+
+var _ fleetdv1.AgentServiceServer = (*AgentServer)(nil)
+
+// Shutdown ends every Connect stream. Call it before grpc.Server.
+// GracefulStop, which otherwise waits forever for these endless streams.
+func (s *AgentServer) Shutdown() {
+	s.shutdownOnce.Do(func() { close(s.shutdown) })
+}
+
+// Connect serves one agent's stream for as long as it stays open.
+func (s *AgentServer) Connect(stream agentStream) error {
+	ctx := stream.Context()
+	first, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	hello := first.GetHello()
+	if hello == nil || hello.GetHostId() == "" {
+		return status.Error(codes.InvalidArgument, "first message must be a Hello with host_id")
+	}
+	host := hello.GetHostId()
+	inventory, err := s.registerDevices(ctx, hello)
+	if err != nil {
+		s.log.Error("register devices failed", "host", host, "err", err)
+		return status.Error(codes.Internal, "could not register devices")
+	}
+
+	sess := &agentSession{
+		host:     host,
+		stream:   stream,
+		pending:  map[string]chan *fleetdv1.CommandResult{},
+		replaced: make(chan struct{}),
+		done:     make(chan struct{}),
+	}
+	s.attach(sess, inventory)
+	defer s.detach(sess)
+	s.log.Info("agent connected", "host", host, "devices", len(inventory))
+
+	// Receive in a separate goroutine so this one can also react to
+	// shutdown or replacement. When Connect returns, gRPC cancels the
+	// stream and the goroutine's Recv fails, so it never outlives us.
+	recvErr := make(chan error, 1)
+	go func() {
+		for {
+			msg, err := stream.Recv()
+			if err != nil {
+				recvErr <- err
+				return
+			}
+			s.touch(host)
+			s.handle(ctx, sess, msg)
+		}
+	}()
+
+	select {
+	case err := <-recvErr:
+		s.log.Info("agent disconnected", "host", host, "err", err)
+		return nil
+	case <-sess.replaced:
+		return status.Error(codes.Aborted, "replaced by a newer connection from the same host")
+	case <-s.shutdown:
+		return status.Error(codes.Unavailable, "fleetd shutting down")
+	}
+}
+
+// registerDevices upserts the Hello's devices. New devices start in
+// RECOVERING so they are cleaned before anyone can lease them.
+func (s *AgentServer) registerDevices(ctx context.Context, hello *fleetdv1.Hello) ([]string, error) {
+	var ids []string
+	for _, d := range hello.GetDevices() {
+		nd := store.NewDevice{ID: d.GetId(), Model: d.GetModel(), HostID: hello.GetHostId(), Labels: d.GetLabels()}
+		inserted, err := store.UpsertReportedDevice(ctx, s.pool, nd)
+		if err != nil {
+			return nil, err
+		}
+		if inserted {
+			s.log.Info("new device registered", "device", nd.ID, "host", nd.HostID)
+		}
+		ids = append(ids, nd.ID)
+	}
+	return ids, nil
+}
+
+func (s *AgentServer) attach(sess *agentSession, inventory []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hosts[sess.host]
+	if h == nil {
+		h = &hostState{}
+		s.hosts[sess.host] = h
+	}
+	if h.session != nil {
+		close(h.session.replaced)
+	}
+	h.session = sess
+	h.lastSeen = time.Now()
+	h.inventory = inventory
+}
+
+func (s *AgentServer) detach(sess *agentSession) {
+	s.mu.Lock()
+	if h := s.hosts[sess.host]; h != nil && h.session == sess {
+		h.session = nil
+	}
+	s.mu.Unlock()
+	close(sess.done) // wakes every Dispatch still waiting on this stream
+}
+
+func (s *AgentServer) touch(host string) {
+	s.mu.Lock()
+	if h := s.hosts[host]; h != nil {
+		h.lastSeen = time.Now()
+	}
+	s.mu.Unlock()
+}
+
+func (s *AgentServer) handle(ctx context.Context, sess *agentSession, msg *fleetdv1.ConnectRequest) {
+	switch m := msg.GetMsg().(type) {
+	case *fleetdv1.ConnectRequest_Heartbeat:
+		s.handleHeartbeat(ctx, sess.host, m.Heartbeat)
+	case *fleetdv1.ConnectRequest_CommandResult:
+		sess.deliver(m.CommandResult)
+	case *fleetdv1.ConnectRequest_Hello:
+		s.log.Warn("ignoring Hello after the first message", "host", sess.host)
+	case *fleetdv1.ConnectRequest_ConsoleOutput:
+		// Console relay arrives in Phase 7.
+	}
+}
+
+// handleHeartbeat records liveness and sends unhealthy idle devices to
+// recovery (spec section 9: "failed probe while AVAILABLE").
+func (s *AgentServer) handleHeartbeat(ctx context.Context, host string, hb *fleetdv1.Heartbeat) {
+	var ids []string
+	for _, h := range hb.GetHealth() {
+		ids = append(ids, h.GetDeviceId())
+	}
+	if err := store.TouchDevices(ctx, s.pool, host, ids); err != nil {
+		s.log.Error("heartbeat update failed", "host", host, "err", err)
+		return
+	}
+	for _, h := range hb.GetHealth() {
+		if h.GetHealthy() {
+			continue
+		}
+		_, err := store.Move(ctx, s.pool, h.GetDeviceId(), fleet.Available, fleet.Recovering)
+		switch {
+		case err == nil:
+			s.log.Info("device failed probe; recovering", "device", h.GetDeviceId(), "probe_error", h.GetError())
+		case errors.Is(err, store.ErrStateMismatch), errors.Is(err, store.ErrDeviceNotFound):
+			// Not AVAILABLE (leased, already recovering, ...): nothing to do.
+		default:
+			s.log.Error("move unhealthy device to recovering failed", "device", h.GetDeviceId(), "err", err)
+		}
+	}
+}
+
+func (sess *agentSession) send(msg *fleetdv1.ConnectResponse) error {
+	sess.sendMu.Lock()
+	defer sess.sendMu.Unlock()
+	return sess.stream.Send(msg)
+}
+
+func (sess *agentSession) deliver(res *fleetdv1.CommandResult) {
+	sess.mu.Lock()
+	ch := sess.pending[res.GetCommandId()]
+	sess.mu.Unlock()
+	if ch == nil {
+		return // nobody waiting any more (timed out); drop it
+	}
+	select {
+	case ch <- res: // buffered 1, so this never blocks
+	default:
+	}
+}
+
+// Dispatch sends cmd to host's agent and waits for its result, until ctx
+// is done or the stream closes. It assigns cmd.CommandId.
+func (s *AgentServer) Dispatch(ctx context.Context, host string, cmd *fleetdv1.Command) (*fleetdv1.CommandResult, error) {
+	s.mu.Lock()
+	var sess *agentSession
+	if h := s.hosts[host]; h != nil {
+		sess = h.session
+	}
+	s.mu.Unlock()
+	if sess == nil {
+		return nil, fmt.Errorf("dispatch to %s: %w", host, ErrAgentNotConnected)
+	}
+
+	cmd.CommandId = newCommandID()
+	ch := make(chan *fleetdv1.CommandResult, 1)
+	sess.mu.Lock()
+	sess.pending[cmd.CommandId] = ch
+	sess.mu.Unlock()
+	defer func() {
+		sess.mu.Lock()
+		delete(sess.pending, cmd.CommandId)
+		sess.mu.Unlock()
+	}()
+
+	if err := sess.send(&fleetdv1.ConnectResponse{Msg: &fleetdv1.ConnectResponse_Command{Command: cmd}}); err != nil {
+		return nil, fmt.Errorf("dispatch to %s: %w: %w", host, ErrAgentNotConnected, err)
+	}
+	select {
+	case res := <-ch:
+		return res, nil
+	case <-ctx.Done():
+		return nil, fmt.Errorf("dispatch to %s: waiting for result: %w", host, ctx.Err())
+	case <-sess.done:
+		return nil, fmt.Errorf("dispatch to %s: stream closed: %w", host, ErrAgentNotConnected)
+	}
+}
+
+// Connected reports whether host has an open stream.
+func (s *AgentServer) Connected(host string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hosts[host]
+	return h != nil && h.session != nil
+}
+
+// HostReport is the reconciler's view of one agent host.
+type HostReport struct {
+	HostID    string
+	Connected bool
+	// LastSeen is the last message from the host, or the time fleetd
+	// started if it hasn't been heard from since (so a host that never
+	// reconnects after a fleetd restart still times out).
+	LastSeen time.Time
+	Devices  []string // device IDs from the latest Hello
+}
+
+// Reports returns the current state of every host heard from since start.
+func (s *AgentServer) Reports() []HostReport {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []HostReport
+	for id, h := range s.hosts {
+		out = append(out, HostReport{
+			HostID:    id,
+			Connected: h.session != nil,
+			LastSeen:  h.lastSeen,
+			Devices:   slices.Clone(h.inventory),
+		})
+	}
+	return out
+}
+
+// Started is when this AgentServer was created (fleetd start).
+func (s *AgentServer) Started() time.Time { return s.started }
+
+func newCommandID() string {
+	b := make([]byte, 8)
+	rand.Read(b) // crypto/rand.Read never fails on supported platforms
+	return hex.EncodeToString(b)
+}

@@ -284,3 +284,49 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
   round could exceed the 10 s interval; parallel probes are an easy later change if real hardware
   needs it.
 - Results for `ConsoleOpen/Data/Close` are `NOT_SUPPORTED` until the Phase 7 relay.
+
+## Phase 3.3: fleetd side of Connect, and the recovery loop
+
+- **`server.AgentServer`** implements `AgentService.Connect`. The first message must be a Hello with
+  a `host_id` (else `INVALID_ARGUMENT`). Its devices are upserted (`store.UpsertReportedDevice`):
+  **new devices are inserted as RECOVERING**, so a never-seen board is cleaned before anyone can
+  lease it; existing ones keep their state and get the reported model, labels and host.
+  (`RETURNING xmax = 0` is the Postgres idiom for "was this ON CONFLICT row inserted or updated?".)
+- **Registry: one session per host, in memory.** A second stream from the same host *replaces* the
+  first (the old one ends with `ABORTED`), which is what happens when an agent reconnects before
+  fleetd noticed the old TCP connection died. The registry is lost on a fleetd restart and that's
+  fine: agents reconnect and re-send Hello; nothing durable lives here.
+- **Connect's goroutine structure**: the handler starts one goroutine that loops on `Recv` and
+  handles messages, and itself `select`s on (receive error | replaced | fleetd shutdown). When the
+  handler returns, gRPC cancels the stream, the receiving goroutine's `Recv` fails and it exits, so
+  it can't leak. `AgentServer.Shutdown()` is called before `GracefulStop`, because GracefulStop waits
+  for all handlers and agent streams never end by themselves.
+- **Heartbeats** update `last_heartbeat` for the listed devices (one `UPDATE ... id = ANY($2)`), and
+  an unhealthy device that is AVAILABLE goes to RECOVERING (spec 9: failed probe while idle).
+  `ErrStateMismatch` (device is LEASED, already RECOVERING, ...) is ignored: no action needed.
+  An unhealthy **LEASED** device is deliberately left alone; the user may be flashing it.
+- **Dispatch = request/response over a stream.** Each command gets a random `command_id`
+  (crypto/rand, 8 bytes hex); a `pending map[command_id]chan *CommandResult` (buffer 1) is registered
+  *before* sending; the receive loop delivers results by ID; Dispatch `select`s on (result |
+  ctx.Done | stream closed). `defer` removes the pending entry on every path, so a late result for a
+  timed-out command is simply dropped. When a stream ends, `close(sess.done)` wakes every waiter at
+  once with `ErrAgentNotConnected`: closing a channel is a broadcast; sending would wake only one.
+- **`reconcile.Recoverer`** (spec 9 triggers all funnel into RECOVERING): every 1 s it lists
+  RECOVERING devices and, for each whose agent is connected and that isn't already in flight
+  (`inFlight` set), dispatches `Recover{reflash: needs_reflash}` with the device's **current
+  fencing token** (one above the last lease's, so the old holder is fenced out). Results: OK ->
+  AVAILABLE (+NOTIFY via TransitionDevice), FAILED -> QUARANTINED, UNKNOWN_DEVICE -> OFFLINE. Errors
+  and timeouts leave the device RECOVERING and the next pass retries; that's the level-triggered
+  part. The move is guarded with `from = RECOVERING`, so if the reconciler moved it OFFLINE meanwhile,
+  that decision wins.
+- **The `Dispatcher` interface is defined in `reconcile`, where it is used**, not in `server`.
+  This is the Go idiom "accept interfaces, return structs": reconcile doesn't import the gRPC server
+  package, and tests pass a fake dispatcher.
+- **Timeouts**: fleetd waits 11 min for a Recover, longer than the agent's own 10 min command
+  timeout, so normally the agent reports FAILED before fleetd gives up waiting.
+- **`--dev-seed` changed meaning** (from 1.5): instead of inserting AVAILABLE rows (which the
+  reconciler would now mark OFFLINE because no agent reports them), it runs an **in-process agent**
+  with three fake devices connected to fleetd's own port. So `fleetd --dev-seed` alone exercises the
+  real Hello -> RECOVERING -> Recover -> AVAILABLE path. Verified by hand against Docker Postgres.
+- slog's JSON handler prints integer-kinded types as numbers even if they have `String()`, so state
+  and status values are logged with `.String()` explicitly.

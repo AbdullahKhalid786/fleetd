@@ -198,3 +198,34 @@ func TestAvailableNotifies(t *testing.T) {
 	// LISTEN state must not leak back into the pool.
 	conn.Exec(ctx, "UNLISTEN *")
 }
+
+func TestUpsertReportedDevice(t *testing.T) {
+	pool := testdb.New(t)
+	ctx := context.Background()
+	nd := store.NewDevice{ID: "esp-01", Model: "esp32s3", HostID: "host-a", Labels: map[string]string{"v": "1"}}
+	inserted, err := store.UpsertReportedDevice(ctx, pool, nd)
+	if err != nil || !inserted {
+		t.Fatalf("first upsert: inserted=%v err=%v", inserted, err)
+	}
+	d, _ := store.GetDevice(ctx, pool, "esp-01")
+	if d.State != fleet.Recovering || d.LastHeartbeat == nil {
+		t.Errorf("new device = %+v, want RECOVERING with heartbeat", d)
+	}
+	if _, err := store.Move(ctx, pool, "esp-01", fleet.Recovering, fleet.Available); err != nil {
+		t.Fatal(err)
+	}
+	nd.HostID, nd.Labels = "host-b", map[string]string{"v": "2"}
+	inserted, err = store.UpsertReportedDevice(ctx, pool, nd)
+	if err != nil || inserted {
+		t.Fatalf("second upsert: inserted=%v err=%v", inserted, err)
+	}
+	d, _ = store.GetDevice(ctx, pool, "esp-01")
+	if d.State != fleet.Available || d.HostID != "host-b" || d.Labels["v"] != "2" {
+		t.Errorf("updated device = %+v, want AVAILABLE on host-b with v=2", d)
+	}
+	recovering, _ := store.ListDevicesInState(ctx, pool, fleet.Recovering)
+	available, _ := store.ListDevicesInState(ctx, pool, fleet.Available)
+	if len(recovering) != 0 || len(available) != 1 {
+		t.Errorf("by state: recovering=%d available=%d", len(recovering), len(available))
+	}
+}

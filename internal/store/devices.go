@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgxpool"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
 )
@@ -167,4 +168,63 @@ func MarkNeedsReflash(ctx context.Context, db DBTX, id string) error {
 		return fmt.Errorf("mark %s for reflash: %w", id, err)
 	}
 	return nil
+}
+
+// UpsertReportedDevice records a device an agent reported in its Hello. A
+// new device is inserted as RECOVERING (it is cleaned before first use);
+// an existing one keeps its state but gets the reported model, labels and
+// host. It reports whether the device was new.
+func UpsertReportedDevice(ctx context.Context, db DBTX, nd NewDevice) (bool, error) {
+	labels := nd.Labels
+	if labels == nil {
+		labels = map[string]string{}
+	}
+	var inserted bool
+	// xmax = 0 is the standard Postgres trick to tell an INSERT from the
+	// UPDATE branch of ON CONFLICT: freshly inserted rows have no xmax.
+	err := db.QueryRow(ctx, `INSERT INTO devices (id, model, host_id, labels, state, last_heartbeat)
+		VALUES ($1, $2, $3, $4, 'RECOVERING', clock_timestamp())
+		ON CONFLICT (id) DO UPDATE SET model = EXCLUDED.model, host_id = EXCLUDED.host_id,
+			labels = EXCLUDED.labels, last_heartbeat = EXCLUDED.last_heartbeat
+		RETURNING xmax = 0`, nd.ID, nd.Model, nd.HostID, labels).Scan(&inserted)
+	if err != nil {
+		return false, fmt.Errorf("upsert device %s: %w", nd.ID, err)
+	}
+	return inserted, nil
+}
+
+// TouchDevices sets last_heartbeat to now for the given devices of a host.
+func TouchDevices(ctx context.Context, db DBTX, hostID string, ids []string) error {
+	_, err := db.Exec(ctx, `UPDATE devices SET last_heartbeat = clock_timestamp()
+		WHERE host_id = $1 AND id = ANY($2)`, hostID, ids)
+	if err != nil {
+		return fmt.Errorf("touch devices of %s: %w", hostID, err)
+	}
+	return nil
+}
+
+// ListDevicesInState returns the devices currently in state, ordered by ID.
+func ListDevicesInState(ctx context.Context, db DBTX, state fleet.State) ([]Device, error) {
+	rows, err := db.Query(ctx, "SELECT "+deviceColumns+" FROM devices WHERE state = $1 ORDER BY id", state.String())
+	if err != nil {
+		return nil, fmt.Errorf("list %s devices: %w", state, err)
+	}
+	devices, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) (Device, error) {
+		return scanDevice(r)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("list %s devices: %w", state, err)
+	}
+	return devices, nil
+}
+
+// Move runs TransitionDevice in a transaction of its own.
+func Move(ctx context.Context, pool *pgxpool.Pool, id string, from, to fleet.State) (Device, error) {
+	var d Device
+	err := InTx(ctx, pool, func(tx pgx.Tx) error {
+		var err error
+		d, err = TransitionDevice(ctx, tx, id, from, to)
+		return err
+	})
+	return d, err
 }

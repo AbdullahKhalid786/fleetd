@@ -13,9 +13,11 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"syscall"
 	"time"
 
+	"github.com/AbdullahKhalid786/fleetd/internal/agent"
 	"github.com/AbdullahKhalid786/fleetd/internal/controlplane"
 )
 
@@ -31,7 +33,7 @@ func run() error {
 		dbURL          = flag.String("db-url", envOr("FLEETD_DATABASE_URL", "postgres://fleetd:fleetd@localhost:5432/fleetd?sslmode=disable"), "PostgreSQL URL (FLEETD_DATABASE_URL)")
 		listenAddr     = flag.String("listen", envOr("FLEETD_LISTEN", ":7070"), "gRPC listen address (FLEETD_LISTEN)")
 		reaperInterval = flag.Duration("reaper-interval", envDuration("FLEETD_REAPER_INTERVAL", 5*time.Second), "how often expired leases are reaped (FLEETD_REAPER_INTERVAL)")
-		devSeed        = flag.Bool("dev-seed", os.Getenv("FLEETD_DEV_SEED") == "true", "insert 3 fake devices for local testing (FLEETD_DEV_SEED=true)")
+		devSeed        = flag.Bool("dev-seed", os.Getenv("FLEETD_DEV_SEED") == "true", "also run an in-process agent with 3 fake devices, for local testing (FLEETD_DEV_SEED=true)")
 	)
 	flag.Parse()
 
@@ -45,13 +47,42 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", *listenAddr, err)
 	}
+	if *devSeed {
+		if err := startDevAgent(ctx, lis.Addr().(*net.TCPAddr).Port, log); err != nil {
+			return err
+		}
+	}
 	return controlplane.Run(ctx, controlplane.Config{
 		DatabaseURL:    *dbURL,
 		Listener:       lis,
 		ReaperInterval: *reaperInterval,
-		DevSeed:        *devSeed,
 		Log:            log,
 	})
+}
+
+// startDevAgent runs a fake-driver agent inside this process, connected to
+// our own gRPC port, so `fleetd --dev-seed` alone gives three working
+// devices (fake-1..3 on host "dev-seed") that go through the real
+// Hello -> RECOVERING -> recovery -> AVAILABLE path.
+func startDevAgent(ctx context.Context, port int, log *slog.Logger) error {
+	cfg, err := agent.ParseConfig([]byte(fmt.Sprintf(`
+host_id: dev-seed
+fleetd_address: localhost:%d
+state_file: %s
+devices:
+  - {id: fake-1, model: fake, driver: fake, labels: {seed: "true"}}
+  - {id: fake-2, model: fake, driver: fake, labels: {seed: "true"}}
+  - {id: fake-3, model: fake, driver: fake, labels: {seed: "true"}}
+`, port, filepath.Join(os.TempDir(), "fleetd-dev-seed-fencing.json"))))
+	if err != nil {
+		return fmt.Errorf("dev seed agent: %w", err)
+	}
+	a, err := agent.New(cfg, log.With("component", "dev-seed-agent"))
+	if err != nil {
+		return fmt.Errorf("dev seed agent: %w", err)
+	}
+	go a.Run(ctx) // stops when ctx is cancelled at shutdown
+	return nil
 }
 
 // envOr returns the environment variable key, or def if it is unset.
