@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jackc/pgx/v5/pgxpool"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 
@@ -59,44 +60,76 @@ func (c Config) withDefaults() Config {
 	return c
 }
 
-// Run starts fleetd and blocks until ctx is cancelled (then shuts down
-// gracefully and returns nil) or something fails to start.
-func Run(ctx context.Context, cfg Config) error {
+// ControlPlane is a fully built but not yet running fleetd. Its exported
+// fields let tests reach components directly (e.g. Agents.Dispatch).
+type ControlPlane struct {
+	cfg       Config
+	Pool      *pgxpool.Pool
+	Listener  *scheduler.Listener
+	Scheduler *scheduler.Scheduler
+	Agents    *server.AgentServer
+	recoverer *reconcile.Recoverer
+	reconcile *reconcile.Reconciler
+	grpc      *grpc.Server
+}
+
+// New connects to the database, applies migrations and builds every
+// component. Call Run to start serving; Run closes the pool when it ends.
+func New(ctx context.Context, cfg Config) (*ControlPlane, error) {
 	cfg = cfg.withDefaults()
 	log := cfg.Log
 
 	pool, err := store.Open(ctx, cfg.DatabaseURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	defer pool.Close()
 	if err := store.Migrate(ctx, pool); err != nil {
+		pool.Close()
+		return nil, err
+	}
+	cp := &ControlPlane{cfg: cfg, Pool: pool}
+	cp.Listener = scheduler.NewListener(pool, log)
+	cp.Scheduler = scheduler.New(pool, cp.Listener, cfg.Scheduler)
+	cp.Agents = server.NewAgentServer(pool, log)
+	cp.recoverer = reconcile.NewRecoverer(pool, cp.Agents, log, cfg.RecoveryInterval, cfg.RecoveryTimeout)
+	cp.reconcile = reconcile.NewReconciler(pool, cp.Agents, cp.Scheduler, log, cfg.ReconcileInterval, cfg.AgentSilence)
+
+	cp.grpc = grpc.NewServer()
+	fleetdv1.RegisterFleetServiceServer(cp.grpc, server.NewFleetServer(pool, cp.Scheduler, log))
+	fleetdv1.RegisterAgentServiceServer(cp.grpc, cp.Agents)
+	reflection.Register(cp.grpc) // lets grpcurl discover the services
+	return cp, nil
+}
+
+// Run starts fleetd and blocks until ctx is cancelled (then shuts down
+// gracefully and returns nil) or something fails to start.
+func Run(ctx context.Context, cfg Config) error {
+	cp, err := New(ctx, cfg)
+	if err != nil {
 		return err
 	}
+	return cp.Run(ctx)
+}
 
-	listener := scheduler.NewListener(pool, log)
-	sched := scheduler.New(pool, listener, cfg.Scheduler)
+// Run starts the background loops and the gRPC server, and blocks until ctx
+// is cancelled. Shutdown order: end agent streams, drain in-flight RPCs
+// (bounded by ShutdownTimeout), stop the loops, close the pool.
+func (cp *ControlPlane) Run(ctx context.Context) error {
+	cfg, log := cp.cfg, cp.cfg.Log
+	defer cp.Pool.Close()
 
 	// Background loops share bgCtx; cancelling it stops all of them, and
-	// wg.Wait() blocks until they have actually returned.
+	// wg.Wait() blocks until they have actually returned. It is not derived
+	// from ctx, so the loops keep working while in-flight RPCs drain.
 	bgCtx, stopBackground := context.WithCancel(context.WithoutCancel(ctx))
 	var wg sync.WaitGroup
-	wg.Go(func() { listener.Run(bgCtx) })
-	wg.Go(func() { sched.RunReaper(bgCtx, cfg.ReaperInterval, log) })
-
-	agents := server.NewAgentServer(pool, log)
-	recoverer := reconcile.NewRecoverer(pool, agents, log, cfg.RecoveryInterval, cfg.RecoveryTimeout)
-	wg.Go(func() { recoverer.Run(bgCtx) })
-	reconciler := reconcile.NewReconciler(pool, agents, sched, log, cfg.ReconcileInterval, cfg.AgentSilence)
-	wg.Go(func() { reconciler.Run(bgCtx) })
-
-	grpcServer := grpc.NewServer()
-	fleetdv1.RegisterFleetServiceServer(grpcServer, server.NewFleetServer(pool, sched, log))
-	fleetdv1.RegisterAgentServiceServer(grpcServer, agents)
-	reflection.Register(grpcServer) // lets grpcurl discover the services
+	wg.Go(func() { cp.Listener.Run(bgCtx) })
+	wg.Go(func() { cp.Scheduler.RunReaper(bgCtx, cfg.ReaperInterval, log) })
+	wg.Go(func() { cp.recoverer.Run(bgCtx) })
+	wg.Go(func() { cp.reconcile.Run(bgCtx) })
 
 	serveErr := make(chan error, 1)
-	go func() { serveErr <- grpcServer.Serve(cfg.Listener) }()
+	go func() { serveErr <- cp.grpc.Serve(cfg.Listener) }()
 	log.Info("fleetd listening", "addr", cfg.Listener.Addr().String())
 
 	var runErr error
@@ -107,8 +140,8 @@ func Run(ctx context.Context, cfg Config) error {
 		runErr = fmt.Errorf("grpc serve: %w", err)
 	}
 
-	agents.Shutdown() // agent streams never end on their own
-	gracefulStop(grpcServer, cfg.ShutdownTimeout, log)
+	cp.Agents.Shutdown() // agent streams never end on their own
+	gracefulStop(cp.grpc, cfg.ShutdownTimeout, log)
 	stopBackground()
 	wg.Wait()
 	if errors.Is(runErr, grpc.ErrServerStopped) {

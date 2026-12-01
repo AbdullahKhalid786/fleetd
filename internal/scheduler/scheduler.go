@@ -130,8 +130,9 @@ func (s *Scheduler) tryReserve(ctx context.Context, req ReserveRequest, ttl time
 			return err
 		}
 		lease = Lease{DeviceID: id, Owner: req.Owner, FencingToken: d.FencingToken}
+		// Read the clock once so expires_at - created_at is exactly ttl.
 		return tx.QueryRow(ctx, `INSERT INTO leases (device_id, owner, fencing_token, created_at, expires_at)
-			VALUES ($1, $2, $3, clock_timestamp(), clock_timestamp() + make_interval(secs => $4))
+			SELECT $1, $2, $3, ts, ts + make_interval(secs => $4) FROM (SELECT clock_timestamp() AS ts) now
 			RETURNING id::text, created_at, expires_at`,
 			id, req.Owner, d.FencingToken, ttl.Seconds()).Scan(&lease.ID, &lease.CreatedAt, &lease.ExpiresAt)
 	})

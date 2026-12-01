@@ -357,3 +357,27 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
   reconcile (for one plain struct), never reconcile -> server.
 - **Testable time**: the Reconciler has a `now func() time.Time` field (defaults to `time.Now`) that
   tests replace, so "silent for 2 minutes" is tested without sleeping.
+
+## Phase 3.5: end-to-end tests (`test/e2e`)
+
+- **Real everything except hardware**: `controlplane.New` + `Run` (the exact wiring `cmd/fleetd`
+  uses), testcontainers Postgres, real gRPC over `127.0.0.1:<random port>`, and `agent.New` +
+  `Run` with the fake driver, all in one test process. Intervals are shrunk (reconcile 100 ms,
+  silence 1 s, heartbeat 100 ms) so each scenario takes 0.2–1.5 s.
+- **`controlplane` was split into `New` (build) and `Run` (serve)** so tests can reach components,
+  e.g. `cp.Agents.Dispatch` to send a command carrying the old holder's token. The package-level
+  `controlplane.Run(ctx, cfg)` still does both for `cmd/fleetd`.
+- **Scenarios**: agent connects -> RECOVERING -> AVAILABLE; reserve + dirty release -> reflash ->
+  AVAILABLE, and the agent's fence is now old token + 1; permanently broken device -> heartbeat
+  unhealthy -> full ladder ran -> QUARANTINED (others unaffected); agent killed -> OFFLINE after the
+  silence window -> agent restarted with the same fencing file -> RECOVERING -> AVAILABLE; a LEASED
+  device going OFFLINE revokes its lease (renew fails); a command with the old holder's token is
+  answered STALE_TOKEN and the device is not touched.
+- **"Broken 4 times"** is implemented as "permanently broken" (`Break(id, 1000)`): heartbeat probes run
+  concurrently with recovery and also consume fake failures, so an exact count of 4 would be racy.
+  What matters, and is asserted, is that all four probes of the ladder failed and every step ran.
+- **Flakiness check**: the suite was run repeatedly (`-count=8` / `-count=30`). That found one real
+  bug: lease `created_at` and `expires_at` each called `clock_timestamp()` in the same INSERT and
+  could differ by 1 µs, so a 1-minute lease was sometimes 1m0.000001s. Fixed by reading the clock once
+  (`FROM (SELECT clock_timestamp() AS ts)`), not by loosening the test.
+- `E2E_LOG=1 go test ./test/e2e -v` prints fleetd's and the agent's logs, useful when a scenario fails.
