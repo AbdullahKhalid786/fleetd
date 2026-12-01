@@ -1,0 +1,25 @@
+# Example fleet-agent config. Copy, edit, run:  bin/fleet-agent --config this-file.yaml
+host_id: laptop-1                 # unique per agent host
+fleetd_address: localhost:7070    # fleetd's gRPC address
+state_file: /tmp/fleet-agent-fencing.json   # highest fencing token per device (persisted)
+
+# Optional tuning (defaults shown):
+# heartbeat_interval: 10s
+# probe_timeout: 5s
+# command_timeout: 10m
+# reconnect_min: 500ms
+# reconnect_max: 30s
+
+devices:
+  # Fake devices: no hardware needed.
+  - {id: fake-a, model: fake, driver: fake, labels: {rack: demo}}
+  - {id: fake-b, model: fake, driver: fake, labels: {rack: demo}}
+
+  # Real devices (Phase 4+) must use stable /dev/serial/by-id/ paths:
+  # - id: esp-01
+  #   model: esp32-s3
+  #   driver: esp32
+  #   by_id_path: /dev/serial/by-id/usb-Silicon_Labs_CP2102N_..._if00-port0
+  #   hub_location: "1-1"
+  #   hub_port: 1
+  #   labels: {board: devkitc-1}

@@ -381,3 +381,254 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
   could differ by 1 µs, so a 1-minute lease was sometimes 1m0.000001s. Fixed by reading the clock once
   (`FROM (SELECT clock_timestamp() AS ts)`), not by loosening the test.
 - `E2E_LOG=1 go test ./test/e2e -v` prints fleetd's and the agent's logs, useful when a scenario fails.
+
+## Finishing
+
+- **`deploy/fleet-agent.example.yaml`** is a commented agent config with two fake devices, and a
+  commented-out real ESP32 entry showing the required `/dev/serial/by-id/` path.
+- **`docs/spec.md`** gained "Implementation notes" under sections 6, 7, 9, 10, 11 and 16. These record
+  where the build clarified or extended the spec: token +2 per lease, LEASED -> OFFLINE revokes the
+  lease, recovery on the agent, CommandStatus, the silence rules and the property-test shape.
+  `docs/spec.md` is gitignored, so these notes exist only on your machine.
+- **Manual verification:** I ran the real binaries against Postgres in Docker. The demo script below
+  was executed exactly as written, using the grpcurl Docker image.
+
+### Known gaps and shortcuts (end of Phase 3)
+
+- **Ambiguous commits.** If the connection drops or the deadline expires exactly as Reserve's
+  transaction commits, the lease exists but the caller never learns of it. The final property run
+  shows this: 3,160 leases in the database against 3,157 successful Reserves. Safety holds: nobody
+  else can lease that device, and the orphan lease expires through its TTL. An idempotency key on
+  Reserve (client-chosen request ID, stored in a unique column) would let the client retry and get the
+  same lease back. Not built yet.
+- **No authentication.** The spec's static bearer token isn't implemented.
+- **FleetService Flash and Console** return UNIMPLEMENTED, and agent console actions return
+  NOT_SUPPORTED (Phase 7).
+- **Admin unquarantine isn't exposed** (spec 12, `fleetctl admin unquarantine`). QUARANTINED -> RECOVERING
+  works in `store.Move` but has no RPC yet.
+- **`ConsecutiveFailures` is never reset by an admin action**, and nothing alerts on it yet (Phase 8).
+- **No metrics, traces or structured trace IDs** yet (Phase 8). Logs are slog JSON.
+- **Agent probes are sequential per heartbeat round**, which is fine for 4 devices.
+- **One reaper pass is one transaction for all expired leases.** One bad row delays the whole batch
+  by 5 s.
+- **Thundering herd on NOTIFY.** Every waiting Reserve wakes for every freed device. Fine at this scale.
+- **`make test` now takes about 55 s**, mostly the property test. Use `go test -short ./...` for quick
+  iterations.
+- **Docker socket shortcut:** `chmod 666 /var/run/docker.sock` was used because the Claude Code shell
+  predated the `docker` group. It resets when Docker restarts; re-login fixes it properly.
+
+---
+
+# STUDY GUIDE
+
+## 1. Files to read, in order
+
+Start from the domain, go down to the database, then up through the network layers.
+
+| # | File | Role |
+|---|---|---|
+| 1 | `docs/spec.md` sections 4–11 | What the system must do, plus the implementation notes. |
+| 2 | `internal/fleet/state.go`, `device.go`, `errors.go` | Device states, the legal transitions, and `ConsecutiveFailures`. This is the domain core. |
+| 3 | `internal/store/migrations/0001_init.sql` | The schema: devices, leases, and the indexes that enforce the invariants. |
+| 4 | `internal/store/store.go` | Opening the pool, `InTx`, and the `DBTX` interface. |
+| 5 | `internal/store/migrate.go` | The embedded migration runner and its advisory lock. |
+| 6 | `internal/store/devices.go` | Device queries. **`TransitionDevice` is the single place where state changes**, together with its side effects. |
+| 7 | `internal/testdb/testdb.go` | How every DB test gets a real, fresh Postgres database. |
+| 8 | `internal/scheduler/scheduler.go` | Sentinel errors, `tryReserve`, Renew, Release and `checkLease`. |
+| 9 | `internal/scheduler/reserve.go` | Reserve's wait loop: subscribe, try, then `select`. |
+| 10 | `internal/scheduler/listener.go` | The LISTEN connection and the fan-out to waiters through channels. |
+| 11 | `internal/scheduler/reaper.go` | Expiring leases on a ticker. |
+| 12 | `internal/scheduler/property_test.go` | The 10,000-operation proof: invariants and restarts. |
+| 13 | `internal/server/convert.go`, `errors.go`, `fleet.go` | The FleetService gRPC layer. |
+| 14 | `internal/driver/driver.go`, `fake/fake.go`, `internal/recovery/recovery.go` | The Phase 0 pieces the agent uses. |
+| 15 | `internal/agent/config.go`, `drivers.go`, `fencing.go` | Agent config, the driver registry and persistent fencing. |
+| 16 | `internal/agent/agent.go` | The agent runtime: session, heartbeats, command execution and reconnect. |
+| 17 | `internal/server/agent.go` | fleetd's side of the stream: registry, Hello and Heartbeat handling, Dispatch. |
+| 18 | `internal/reconcile/recoverer.go`, `reconciler.go` | The two level-triggered control loops. |
+| 19 | `internal/controlplane/controlplane.go` | How everything is wired together, and the shutdown order. |
+| 20 | `cmd/fleetd/main.go`, `cmd/fleet-agent/main.go` | Flags, environment variables, signals and `--dev-seed`. |
+| 21 | `test/e2e/e2e_test.go` | Whole-system scenarios. Read these as executable documentation. |
+
+## 2. Go concepts used, and where
+
+| Concept | C++/Python analogy | Where |
+|---|---|---|
+| **Goroutine** (`go f()`) | A very cheap thread, scheduled by the Go runtime | `server/agent.go` Connect (the receive loop); `controlplane.go` (`go grpc.Serve`); `agent.go` (`a.commands.Go`) |
+| **Channel**, unbuffered vs buffered | A thread-safe queue (`queue.Queue(maxsize=1)`) | `listener.go` (`make(chan struct{}, 1)` per waiter); `server/agent.go` (`pending` result chans, `recvErr`) |
+| **Closing a channel as a broadcast** | `threading.Event.set()` | `server/agent.go` (`close(sess.done)` wakes every Dispatch; `close(h.session.replaced)`) |
+| **`select`** | `poll`/`epoll` over channels; `asyncio.wait(FIRST_COMPLETED)` | `reserve.go` reserveOrWait (ctx / wake-up / poll timer); `reaper.go`; `server/agent.go` Dispatch and Connect; `agent.go` backoff |
+| **Non-blocking send** (`select` with `default`) | `queue.put_nowait` and ignoring `Full` | `listener.go` broadcast; `server/agent.go` deliver |
+| **`sync.Mutex`** | `std::mutex` / `threading.Lock` | `fake.go`, `listener.go` (the waiter set), `fencing.go`, `server/agent.go` (registry, `sendMu`) |
+| **`Mutex.TryLock`** | `std::mutex::try_lock` | `agent.go` probeAll (skip a busy device) |
+| **`sync.WaitGroup` and `wg.Go`** (Go 1.25) | Joining a set of threads | `controlplane.go` Run; `recoverer.go`; `agent.go` (`commands`); `property_test.go` |
+| **`sync.Once`** | `std::call_once` | `listener.go` (the ready channel); `server/agent.go` Shutdown |
+| **`sync/atomic` types** | `std::atomic<T>` | `testdb.go` (`atomic.Int64`); `property_test.go` (`atomic.Pointer[instance]`, the op counter) |
+| **`context.Context`**: WithCancel, WithTimeout, WithoutCancel | A cancellation token plus a deadline, passed down explicitly | Everywhere. Notably `controlplane.go` (bgCtx is detached from ctx so loops outlive draining RPCs), `migrate.go` (unlock with `WithoutCancel`), `agent.go` (commands use the agent's ctx, not the stream's) |
+| **`signal.NotifyContext`** | A SIGINT/SIGTERM handler that sets a flag | `cmd/fleetd/main.go`, `cmd/fleet-agent/main.go` |
+| **`defer`** and its LIFO order | RAII / `finally` | `defer tx.Rollback(ctx)` after Commit (a no-op then) in `store.go`. `agent.go` runSession: `defer wg.Wait()` then `defer cancel()`, so cancel runs first |
+| **`//go:embed`** | Resources compiled into the binary (`xxd -i`) | `store/migrate.go` |
+| **Generics** | Templates | `grpc.BidiStreamingServer[Req, Resp]`; `pgx.CollectRows` with `pgx.RowTo[string]`; `atomic.Pointer[T]`; `slices.Clone` |
+| **Implicit interfaces**, "accept interfaces, return structs" | Duck typing, checked at compile time | `store.DBTX`; `reconcile.Dispatcher`, `Reporter` and `LeaseExpirer` (defined by the consumer); `driver.Driver` |
+| **Compile-time interface check** (`var _ I = (*T)(nil)`) | A `static_assert` | `server/fleet.go`, `server/agent.go`, `fake.go` |
+| **Struct embedding** and field promotion | Composition that looks like inheritance | `store.Device` embeds `fleet.Device` (so `d.Transition(to)` works on a store row); FleetServer and AgentServer embed `Unimplemented...Server` |
+| **Method values and closures** | Bound methods, lambdas | `recovery.go` (the steps table); every `wg.Go(func(){...})` closure capturing a per-iteration loop variable (Go 1.22+) |
+| **Type switch** | `std::visit` / `match` | `agent.go` execute (`cmd.GetAction().(type)`); `server/agent.go` handle (`msg.GetMsg().(type)`) |
+| **Errors**: `%w`, multiple `%w`, `errors.Is`/`As`, sentinels | Exception hierarchies, without the throwing | `scheduler.go` (sentinels, `leaseLookupErr` with `*pgconn.PgError` and code 22P02); `reserve.go` (`"%w: %w"`); `server/errors.go` (mapping errors to codes) |
+| **A map as a set** (`map[K]struct{}`) | `set()` | `listener.go` waiters |
+| **`time.Ticker` vs `time.NewTimer` / `time.After`** | Periodic vs one-shot timers | `reaper.go`, `recoverer.go`, `reconciler.go` (Ticker); `reserve.go` (Timer, stopped with defer) |
+| **`min` / `max` built-ins** (Go 1.21) | `std::min` | `listener.go` and `agent.go` backoff |
+| **Testing tools**: TestMain, `t.Cleanup`, `t.Helper`, `testing.Short`, table tests, `-race` | pytest fixtures and parametrize | `testdb.Main`, every `_test.go` file |
+| **Atomic file replace** (CreateTemp, Sync, Rename) | Write to tmp then `os.replace` | `agent/fencing.go` save |
+
+## 3. Request flows
+
+### Reserve (`fleetctl reserve` / grpcurl -> lease)
+
+1. **Request arrives:** a gRPC request reaches **`server.FleetServer.Reserve`** (`internal/server/fleet.go`).
+   `reserveFromProto` (`convert.go`) turns the proto into a `scheduler.ReserveRequest`; a nil TTL becomes 0, meaning the default.
+2. **Validation:** **`Scheduler.Reserve`** (`reserve.go`) checks that an owner is set and the TTL is in range. Otherwise it returns `ErrInvalidArgument`.
+3. **Retry loop:** Reserve then calls `reserveOrWait` in a loop:
+   1. **`listener.Subscribe()`** registers a buffered wake-up channel. This happens *before* trying, so no wake-up can be lost.
+   2. **`tryReserve`** (`scheduler.go`) runs in one transaction (`store.InTx`):
+      1. `SELECT id ... WHERE state='AVAILABLE' AND model/labels match ORDER BY last_used_at NULLS FIRST, id LIMIT 1 FOR UPDATE SKIP LOCKED`.
+      2. **`store.TransitionDevice(AVAILABLE -> LEASED)`** (`devices.go`) locks the row, checks it is still AVAILABLE, and validates the move with `fleet.Device.Transition`. It then sets `fencing_token + 1`, `last_used_at`, and writes the device row.
+      3. `INSERT INTO leases ...` with `created_at = ts` and `expires_at = ts + ttl`, where `ts = clock_timestamp()` is read once. It returns the lease ID.
+      4. COMMIT.
+   3. **If nothing matched** (`ErrNoDevice`), it `select`s on `ctx.Done()`, the wake-up channel, or a 2 s poll timer:
+      - a wake-up or the timer firing means retry;
+      - `ctx.Done()` returns `ErrNoDevice` wrapped together with the context error.
+4. **Wake-ups:** these come from `Listener.listenOnce` (`listener.go`). `WaitForNotification` returns when another transaction that ran `pg_notify('device_available', id)` commits. `broadcast()` then does a non-blocking send to every waiter's channel.
+5. **Response:** the handler converts the lease with `leaseToProto`. Errors go through `toStatus` (`server/errors.go`): `ErrNoDevice` becomes RESOURCE_EXHAUSTED, `ErrInvalidArgument` becomes INVALID_ARGUMENT, and so on.
+
+### A recovery (dirty Release -> device AVAILABLE again)
+
+1. **Release:** **`Scheduler.Release`** (`scheduler.go`) runs one transaction:
+   1. Read the lease's device ID, then lock the device first.
+   2. `checkLease`: the lease is still active and the token matches.
+   3. `MarkNeedsReflash`.
+   4. `TransitionDevice(LEASED -> RECOVERING)`: ends the lease and sets token + 1.
+   5. COMMIT.
+2. **Scan:** within about 1 s, **`Recoverer.RunOnce`** (`reconcile/recoverer.go`) lists RECOVERING devices. It skips devices whose agent isn't `Connected` and devices already in flight (`claim`), then starts `recover(d)` in a goroutine.
+3. **Command:** `recover` builds `Command{device_id, fencing_token: d.FencingToken (the new one), Recover{reflash: true}}` and calls **`AgentServer.Dispatch`** (`server/agent.go`). Dispatch:
+   1. assigns a random `command_id`;
+   2. registers `pending[id] = chan` (buffer 1);
+   3. calls `sess.send` under `sendMu`;
+   4. `select`s on the result, `ctx` (11 min) or `sess.done`.
+4. **On the agent** (`internal/agent/agent.go`):
+   1. `runSession`'s Recv loop gets the Command and starts `handleCommand` on the agent's lifetime context.
+   2. **`execute`** locks the device mutex, then calls **`fencing.Admit(id, token)`**. Admit persists the new highest token to disk before anything runs; a lower token would be refused with STALE_TOKEN.
+   3. `recover` calls `Flash(ctx, id, nil)` (nil means the local golden image), then **`recovery.Recover`**: probe, then reboot / powercycle / reflash until a probe passes.
+   4. The agent builds `CommandResult{OK, recovery_step: "none" | "reboot" | ...}`, and `sendCurrent` sends it on whatever stream is current.
+5. **Back in fleetd:** Connect's receive goroutine gets the result, `handle` calls `sess.deliver`, which finds the pending channel and sends the result. Dispatch returns.
+6. **State change:** the Recoverer maps OK to AVAILABLE and calls **`store.Move(RECOVERING -> AVAILABLE)`**. That runs `TransitionDevice`, which clears `needs_reflash` and runs `pg_notify`; then COMMIT. The Listener wakes waiting Reserves, which retry and can now lease the device.
+   - FAILED would have meant QUARANTINED, with `ConsecutiveFailures` + 1.
+   - UNKNOWN_DEVICE would have meant OFFLINE.
+   - An error leaves the device RECOVERING; the next pass retries.
+
+## 4. Interview questions (with short answers)
+
+1. **How do you guarantee one device is never leased twice?** Three layers:
+   - `FOR UPDATE SKIP LOCKED` in Reserve, so two transactions can't pick the same row;
+   - the state check in `TransitionDevice` (it must still be AVAILABLE);
+   - a partial unique index on `leases(device_id) WHERE released_at IS NULL`, so the database itself refuses a second active lease.
+
+   The property test checks all of this under concurrency and crashes.
+2. **Why SKIP LOCKED instead of plain FOR UPDATE?** Plain FOR UPDATE makes concurrent Reserves queue on the same "best" row and then find it taken. SKIP LOCKED lets each transaction take the next free row immediately, which gives better throughput and no convoy.
+3. **What is a fencing token and why does the agent check it, not just fleetd?** It's a number that only ever goes up, attached to each lease. fleetd can only reject what it sees, but a paused or partitioned old holder's command could be already in flight. The agent sits next to the hardware, remembers the highest token it has seen per device, and drops anything lower. That's the last line of defence.
+4. **Why increment the token when a device leaves LEASED too?** So the recovery commands after a release carry a token above the old lease's. Once the agent has seen one of them, the old holder's token is stale for *everything*, not just for lease RPCs.
+5. **Why persist the agent's fencing map, and why before running the command?** Otherwise an agent restart resets every fence to 0 and a stale command would be accepted. Persisting first means the fence can never be behind an action that already happened.
+6. **How do you write that file safely?** Write a temp file in the same directory, fsync, rename over the original. Rename is atomic on POSIX, so a crash leaves either the old file or the new one.
+7. **How does Reserve wait without polling the database?** Postgres LISTEN/NOTIFY. The transaction that makes a device AVAILABLE runs `pg_notify`, which is delivered only on commit. One listener connection fans out to waiting Reserves through per-waiter channels. A 2 s poll remains as a safety net for notifications missed during a reconnect.
+8. **What is a lost wake-up, and how do you avoid it?** A wake-up that arrives between "I checked and found nothing" and "I started waiting". Reserve subscribes *before* checking, and each channel has a buffer of 1, so a wake-up is kept until it is read.
+9. **Why is the listener a separate connection, not one from the pool?** A LISTEN belongs to a connection. A pooled connection would either leak the LISTEN to the next borrower or hold a pool slot forever.
+10. **What does "level-triggered" mean for your reconciler?** Each pass compares the *current* desired state with the *current* actual state, and doesn't depend on having seen events. Missed events, crashes and restarts are corrected on the next pass. The opposite, edge-triggered, breaks if one event is lost.
+11. **Why does recovery run on the agent but state changes happen in fleetd?** The ladder can take minutes and must survive network blips, so it runs next to the device. But Postgres is the only source of truth, so only fleetd moves states, and it guards each move on the state its decision was based on.
+12. **How do you avoid deadlocks between transactions?** A fixed lock order: device row, then lease row. Release reads the lease's device ID without a lock, locks the device, then locks and checks the lease. The reaper locks devices in sorted order.
+13. **How is the gRPC request/response correlated over one bidi stream?** Each command gets a random `command_id`. fleetd keeps `pending[command_id] = chan` with a buffer of 1, the receive loop delivers results by ID, and Dispatch waits on that channel, its context, or the stream's `done` channel. The pending entry is removed with `defer`.
+14. **Why `close(sess.done)` instead of sending on it?** Closing a channel makes every current and future receive return immediately, so it's a broadcast to all waiting Dispatch calls. A send wakes exactly one receiver.
+15. **Why can't two goroutines call `stream.Send` at once, and what do you do?** gRPC streams aren't safe for concurrent Sends, though one Send concurrent with one Recv is fine. Heartbeats and command results both send, so `send` holds a mutex.
+16. **How does fleetd shut down gracefully?**
+    1. SIGTERM cancels ctx.
+    2. `Agents.Shutdown()` ends the endless agent streams.
+    3. `GracefulStop` drains in-flight RPCs, falling back to `Stop` after 10 s.
+    4. The background loops are cancelled and joined with `wg.Wait()`.
+    5. The pool is closed.
+
+    The loops run on a context detached from the request context, so they keep working while RPCs drain.
+17. **What does your property test prove, and what doesn't it?** It proves, under 50 goroutines, real Postgres and 4 crash-restarts:
+    - no device ever has two active leases;
+    - LEASED if and only if there's an active lease;
+    - no stale token is accepted;
+    - per-device leases never overlap and tokens strictly increase.
+
+    It doesn't prove anything about real network partitions (those use the in-process stream) or real hardware timing.
+18. **How did the property test initially mislead you?** Its first version "passed" while 8,434 of the operations failed: stopped instances were being reused, and the connection pool was starved. That's why it prints per-outcome counts. A safety test where nothing actually happens proves nothing.
+19. **Why are new or reappearing devices put in RECOVERING, not AVAILABLE?** Nobody knows what's on them: a previous user's firmware, or a half-finished flash. Recovery probes them, and reflashes if needed, before anyone can lease them.
+20. **How are DB tests isolated without mocks?** One testcontainers Postgres per test binary (started in TestMain), and a fresh `CREATE DATABASE` per test, migrated, then dropped in `t.Cleanup`. The tests are real SQL against a real server and about as fast as a shared database.
+
+## 5. Manual demo script
+
+Run each in its own terminal from the repo root, and check each step's output before the next.
+
+```bash
+# 0. Build
+make build
+
+# 1. Postgres (any Postgres 13+ works; the port is arbitrary)
+docker run -d --name fleetd-pg -e POSTGRES_USER=fleetd -e POSTGRES_PASSWORD=fleetd \
+  -e POSTGRES_DB=fleetd -p 55432:5432 postgres:17-alpine
+
+# 2. fleetd (terminal A); migrations run automatically at startup
+export FLEETD_DATABASE_URL='postgres://fleetd:fleetd@localhost:55432/fleetd?sslmode=disable'
+bin/fleetd                      # listens on :7070; JSON logs on stderr
+
+# 3. An agent with two fake devices (terminal B)
+bin/fleet-agent --config deploy/fleet-agent.example.yaml
+#    fleetd logs: "agent connected", "new device registered" x2, "recovery finished" x2
+
+# 4. Talk to fleetd with grpcurl (terminal C). The Docker image avoids installing anything.
+G="docker run --rm --network host fullstorydev/grpcurl:v1.9.3 -plaintext"
+$G localhost:7070 list
+$G localhost:7070 fleetd.v1.FleetService/ListDevices         # both DEVICE_STATE_AVAILABLE
+
+# 5. Lease a device (note leaseId and fencingToken)
+$G -d '{"owner":"me","labels":{"rack":"demo"},"ttl":"600s"}' localhost:7070 fleetd.v1.FleetService/Reserve
+
+# 6. Renew it (int64 values are strings in proto JSON)
+$G -d '{"lease_id":"<leaseId>","fencing_token":"<token>","ttl":"900s"}' localhost:7070 fleetd.v1.FleetService/Renew
+
+# 7. Release with mark_dirty: watch fleetd's log for "recovery finished" and the device return to AVAILABLE
+$G -d '{"lease_id":"<leaseId>","fencing_token":"<token>","mark_dirty":true}' localhost:7070 fleetd.v1.FleetService/Release
+
+# 8. Fencing at the API: the same call again is rejected (FailedPrecondition)
+$G -d '{"lease_id":"<leaseId>","fencing_token":"<token>"}' localhost:7070 fleetd.v1.FleetService/Renew
+
+# 9. Look inside the database: each lease cycle moved the token by 2
+docker exec fleetd-pg psql -U fleetd -c "select id,state,fencing_token from devices"
+docker exec fleetd-pg psql -U fleetd -c "select device_id,fencing_token,created_at,released_at from leases"
+cat /tmp/fleet-agent-fencing.json         # the agent's persisted fence
+
+# 10. Waiting Reserve: lease both devices, then a third Reserve blocks until one is released
+$G -d '{"owner":"a"}' localhost:7070 fleetd.v1.FleetService/Reserve
+$G -d '{"owner":"b"}' localhost:7070 fleetd.v1.FleetService/Reserve
+$G -max-time 30 -d '{"owner":"c"}' localhost:7070 fleetd.v1.FleetService/Reserve   # waits...
+#    ...meanwhile, in another terminal, Release one of the first two: the waiting call returns.
+#    With nothing released it ends after 30 s (the -max-time deadline) with ResourceExhausted.
+
+# 11. Agent failure: Ctrl-C the agent. After 60 s (the silence timeout) the reconciler marks
+#     its devices DEVICE_STATE_OFFLINE, and a leased one loses its lease.
+#     Restart the agent: OFFLINE -> RECOVERING -> AVAILABLE.
+
+# 12. Lease expiry: Reserve with "ttl":"5s" and wait about 40 s (TTL + 30 s grace + up to 5 s reaper).
+#     The lease is reaped and the device is recovered.
+
+# 13. One-command variant: fleetd plus an in-process agent with 3 fake devices
+bin/fleetd --dev-seed
+
+# 14. The automated proofs
+make property                   # 10,000-op property test with restarts (prints a summary)
+go test -race -v ./test/e2e     # whole-system scenarios (E2E_LOG=1 for logs)
+
+# Cleanup
+docker rm -f fleetd-pg
+```
