@@ -1,0 +1,7 @@
+#!/bin/sh
+# Fleetd fault injection: crash the kernel immediately (sysrq "c" = deliberate panic).
+# Installed root-owned at /usr/local/sbin/fleet-crash; sudoers lets the fleet user run it.
+# Raspberry Pi OS does not reboot on panic by default, so the Pi stays dead until a power-cycle.
+set -e
+echo 1 > /proc/sys/kernel/sysrq
+echo c > /proc/sysrq-trigger

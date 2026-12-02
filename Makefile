@@ -1,4 +1,4 @@
-.PHONY: build test property lint proto firmware hwtest
+.PHONY: build test property lint proto firmware hwtest agent-linux
 
 build:
 	go build -o bin/ ./cmd/...
@@ -35,3 +35,8 @@ firmware:
 # deploy/agent.hardware.yaml attached. Sequential (-p 1): packages share the same physical devices.
 hwtest: firmware
 	go test -tags hardware -count=1 -p 1 -timeout 60m -v ./internal/driver/... ./internal/recovery/...
+
+# Static fleet-agent binaries for Linux agent hosts (no cgo: go.bug.st/serial is pure Go on Linux).
+agent-linux:
+	CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o bin/fleet-agent-linux-amd64 ./cmd/fleet-agent
+	CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o bin/fleet-agent-linux-arm64 ./cmd/fleet-agent

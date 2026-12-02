@@ -54,8 +54,8 @@ func run() error {
 		}
 	}
 	return controlplane.Run(ctx, controlplane.Config{
-		DatabaseURL:    *dbURL,
-		Listener:       lis,
+		DatabaseURL:     *dbURL,
+		Listener:        lis,
 		ReaperInterval:  *reaperInterval,
 		RecoveryTimeout: *recoveryTO,
 		Log:             log,

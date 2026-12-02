@@ -1,0 +1,25 @@
+# fleet-agent on the agent host. Install:
+#   sudo install -m 0755 bin/fleet-agent-linux-amd64 /usr/local/bin/fleet-agent
+#   sudo install -D -m 0644 deploy/agent.hardware.yaml /etc/fleet-agent/agent.yaml   (make paths absolute)
+#   sudo cp deploy/systemd/fleet-agent.service /etc/systemd/system/ && sudo systemctl enable --now fleet-agent
+[Unit]
+Description=Fleetd agent (USB device host)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+# A normal user, not root: serial ports, uhubctl and usb-drop work through the dialout group
+# (deploy/udev/52-uhubctl.rules); ssh uses this user's ~/.ssh/config (the pi-01 alias).
+User=abdullahkhalid
+Group=dialout
+ExecStart=/usr/local/bin/fleet-agent --config /etc/fleet-agent/agent.yaml
+# esptool and uhubctl live in ~/.local/bin and /usr/sbin; systemd's default PATH lacks the former.
+Environment=PATH=/home/abdullahkhalid/.local/bin:/usr/local/bin:/usr/bin:/usr/sbin:/bin
+Restart=always
+RestartSec=5
+# SIGTERM -> the agent stops cleanly and never reports an interrupted recovery as FAILED.
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=multi-user.target
