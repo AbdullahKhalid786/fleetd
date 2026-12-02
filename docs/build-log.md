@@ -578,6 +578,120 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
   scripts standing in for esptool/uhubctl. Hardware tests (`//go:build hardware`, `make hwtest`) read
   `deploy/agent.hardware.yaml`.
 
+## Phase 4.3: udev rule (`deploy/udev/52-uhubctl.rules`)
+
+Install (once, on the agent host):
+```bash
+sudo cp deploy/udev/52-uhubctl.rules /etc/udev/rules.d/
+sudo udevadm control --reload
+sudo udevadm trigger --action=add --subsystem-match=usb --subsystem-match=block
+```
+- Scope is only the MEGA4 (2109:2817/0817), the devices plugged into it, and a Pi in USB-boot mode.
+  The agent runs as a normal `dialout` user, never root.
+- **Two mistakes in the first installed version, found on hardware:** (1) the per-port `disable` files
+  live under the hub's *interface* (`3-4:1.0`, driver `hub`), not under the hub device, so that match never
+  fired; (2) `udevadm trigger` sends `change` by default but the `authorized` rule runs on `add`. The repo
+  file is fixed (`DRIVER=="hub"`, `--action=add`). The installed old copy still works: uhubctl falls back to
+  libusb port control via the hub's device node, and `authorized` permissions apply on every re-add (each
+  power-cycle, and at boot).
+- **Consequence of the libusb fallback (measured):** the kernel learns of the disconnect only when power
+  returns, so the by-id link stays (stale) during the 2 s off period. `PowerCycle` therefore first waits
+  (≤2 s) for the link to vanish, then for it to reappear. Power really is cut: a board frozen with `HANG`
+  answers after a cycle, with no DTR/RTS involved.
+- usb-drop uses this rule instead of sudo (decision: an injector that needs a password can't run unattended).
+
+## Phase 4.4: agent behaviour for real hardware
+
+- **Never PING a leased device.** The agent didn't know lease state, so **fleetd now sends `LeaseState`**
+  (new `ConnectResponse` oneof field 2: every leased device ID of that host) after Hello and after every
+  heartbeat. Level-triggered: always the full set, so a lost message is corrected 10 s later; no
+  push-on-Reserve (rejected: more code paths for a ≤10 s window). The agent stores it in an
+  `atomic.Bool` per device (written by the stream's receive loop, read by heartbeats). A leased device gets
+  only `driver.PresenceChecker.Present` (by-id path exists); drivers without it (fake) are skipped.
+  A Recover clears the flag immediately (fleetd only recovers non-leased devices).
+- **Dirty tracking:** an agent `Flash` with a non-empty image sets `dirty` (before flashing: a half-written
+  image is dirty too); the next Recover flashes golden first and reports step `reflash`. In memory only:
+  after an agent restart the ladder still reaches reflash, because user firmware doesn't answer PING.
+- **Per-step timeouts:** optional `driver.TimeoutProvider.StepTimeouts()`; `recovery.Recover` wraps every
+  probe and step in its own `context.WithTimeout`. A step returning `ErrNotSupported` is skipped (Pi
+  reflash). Optional interfaces (checked with a type assertion, `d.(driver.TimeoutProvider)`) keep the
+  core `Driver` interface unchanged, so the fake needed no edits.
+- **fleetd `--recovery-timeout`** (env `FLEETD_RECOVERY_TIMEOUT`, default 11m) so it can exceed the
+  hardware agent's 20 min `command_timeout`.
+- Server tests read the first message after Hello expecting a Command; they now skip LeaseState
+  (`recvCommand`). Without that, `TestDispatch` hung until the 10 min test timeout.
+
+## Phase 4.5: hardware tests
+
+`make hwtest` (build tag `hardware`, `-p 1` because packages share the devices) runs, against
+`deploy/agent.hardware.yaml`: esp32 probe x3, reboot x3, console round-trip (also proves the firmware is
+line-oriented), flash golden, power-cycle; pi probe + console (login prompt on the gadget getty), reboot,
+power-cycle; and the recovery campaign. All passed on 2026-12-02 (one run each, by decision).
+
+## Phase 5: fault injection and recovery campaign
+
+- `cmd/fleet-inject` + `internal/inject` (shared with tests). `usb-drop` resolves by-id -> ttyACMn ->
+  `/sys/class/tty/ttyACMn/device` (the USB *interface*) -> parent dir (the USB *device*, which has
+  `authorized`) and writes `0`. `esp-crashloop` flashes through the real esp32 driver with a throwaway
+  fencing file. `pi-crash` runs `sudo -n /usr/local/sbin/fleet-crash` (`deploy/pi/fleet-crash`: sysrq `c`)
+  and succeeds when SSH stops answering.
+- **pi-crash not run:** the script must be root-owned in `/usr/local/sbin` (sudoers lets `fleet` run
+  `fleet-*` as root, so a user-writable script would be a root hole); installing it needs the Pi's sudo
+  password: `sh deploy/pi/install.sh pi-01`. Then `FLEETD_PI_CRASH=1 go test -tags hardware -run
+  TestHWRecoveryCampaign/pi-crash -v ./internal/recovery`.
+- Results: `docs/results/recovery-campaign.md` (esp-hang -> reboot 2.3 s, usb-drop -> powercycle 2.9 s,
+  esp-crashloop -> reflash 38 s).
+
+## Phase 6: Pi driver (`internal/driver/pi`)
+
+- **SSH via the system binary** (`exec.CommandContext(ctx, "ssh", "-o", "BatchMode=yes", "-o",
+  "ConnectTimeout=5", "pi-01", ...)`), no SSH library. The `pi-01` alias in `~/.ssh/config` holds host,
+  user and key; the agent config only has `ssh_host: pi-01`.
+- **Reboot** ignores the exit status of `sudo reboot` (the connection dies mid-command) unless sudo
+  itself complained; success = SSH went down and came back.
+- **PowerCycle** shuts down cleanly first if possible (`sudo poweroff`, wait for the gadget console to
+  vanish = kernel halted, +5 s), then cuts power. A crashed kernel keeps the gadget present, so the wait
+  times out and power is cut anyway.
+- **6.2 Pi reflash skipped (decision, time).** Flash returns NOT_SUPPORTED; the ladder ends after
+  power-cycle and an unhealthy Pi is quarantined. rpiboot isn't installed (apt was locked by
+  unattended-upgrades); the USB-boot experiment and the A/B alternative are both still open.
+- **Timing reality:** reboot -> SSH 2 min 54 s, power-cycle -> SSH 3 min 16 s through the driver; the
+  hotspot Wi-Fi/mDNS adds ~2 min after the kernel is up.
+
+## Finish
+
+- `make agent-linux`: static `CGO_ENABLED=0` builds for linux/amd64 and arm64 (go.bug.st/serial is pure
+  Go on Linux). `deploy/systemd/fleet-agent.service`: runs as the normal user (dialout, own ssh config),
+  PATH includes `~/.local/bin` for esptool, `Restart=always`.
+- **Full-stack demo on real hardware** (2026-12-02), exact commands:
+```bash
+make build firmware
+docker run -d --name fleetd-pg -e POSTGRES_USER=fleetd -e POSTGRES_PASSWORD=fleetd \
+  -e POSTGRES_DB=fleetd -p 55432:5432 postgres:17-alpine
+FLEETD_DATABASE_URL='postgres://fleetd:fleetd@localhost:55432/fleetd?sslmode=disable' \
+  bin/fleetd --recovery-timeout 21m                                   # terminal A
+bin/fleet-agent --config deploy/agent.hardware.yaml                   # terminal B
+G() { docker run --rm --network host fullstorydev/grpcurl:v1.9.3 -plaintext "$@"; }   # bash
+G localhost:7070 fleetd.v1.FleetService/ListDevices          # esp-01..03, pi-01 all AVAILABLE (~1 s)
+G -d '{"owner":"demo","model":"esp32-s3","ttl":"600s"}' localhost:7070 fleetd.v1.FleetService/Reserve
+bin/fleet-inject esp-crashloop esp-01   # "custom firmware" (FleetService.Flash is Phase 7, so esptool)
+G -d '{"lease_id":"<id>","fencing_token":"1","mark_dirty":true}' localhost:7070 fleetd.v1.FleetService/Release
+#   fleetd log: "recovery finished" device esp-01 step "reflash" result AVAILABLE (~30 s)
+bin/fleet-inject esp-hang esp-02
+#   fleetd log: "device failed probe; recovering" then step "reboot" -> AVAILABLE (17 s after injection)
+docker rm -f fleetd-pg
+```
+
+### Known gaps (end of Phase 6)
+- Pi reflash (6.2) and the pi-corrupt scenario not built; pi-crash scenario not run (script install).
+- One run per campaign scenario, not 3.
+- FleetService Flash/Console still Phase 7, so the demo's custom firmware went on via esptool, and the
+  agent's `dirty` flag is only exercised by unit tests (the release used `mark_dirty`).
+- `dirty` is in memory only. LeaseState can lag a Reserve by up to one heartbeat (10 s), during which a
+  just-leased device may still get one PING.
+- The installed udev rule is the first version (libusb fallback); reinstall the repo copy to use sysfs.
+- The Pi depends on the phone hotspot + mDNS; SSH answers ~2 min after the kernel is up.
+
 ---
 
 # STUDY GUIDE
@@ -793,3 +907,110 @@ go test -race -v ./test/e2e     # whole-system scenarios (E2E_LOG=1 for logs)
 # Cleanup
 docker rm -f fleetd-pg
 ```
+
+## 6. Phases 4–6: files in reading order
+
+| # | File | Role |
+|---|---|---|
+| 1 | `docs/hardware.md` | What is plugged in where, and every measured timing. |
+| 2 | `firmware/golden/golden.ino`, `firmware/crashloop/crashloop.ino` | The device side of the protocol, and the fault image. |
+| 3 | `internal/driver/driver.go` | The interface plus the optional `PresenceChecker` / `TimeoutProvider`. |
+| 4 | `internal/driver/hub/hub.go` | uhubctl wrapper and `WaitPath`. |
+| 5 | `internal/driver/esp32/serial.go`, `esp32.go` | Serial lines, the reset pulse, esptool, power-cycle. |
+| 6 | `internal/driver/pi/pi.go` | SSH via os/exec, clean power-cycle, gadget console. |
+| 7 | `internal/recovery/recovery.go` | The ladder with per-step timeouts. |
+| 8 | `internal/agent/agent.go` (`health`, `applyLeaseState`, `recover`) and `drivers.go` | Lease-aware probing, dirty reflash, driver construction. |
+| 9 | `internal/server/agent.go` (`sendLeaseState`) | fleetd telling agents what is leased. |
+| 10 | `cmd/fleet-inject`, `internal/inject` | Fault injection. |
+| 11 | `internal/recovery/hw_test.go`, `docs/results/recovery-campaign.md` | The campaign and its results. |
+
+## 7. Hardware concepts, simply
+
+- **Serial port / UART:** two wires carrying bytes one bit at a time at an agreed speed (115200 baud). The
+  ESP32's UART goes through a **USB-UART bridge chip** (CH343 here) that shows up on Linux as
+  `/dev/ttyACMn`. Nothing in the protocol marks message boundaries, which is why the firmware uses lines.
+- **/dev/serial/by-id:** udev creates a symlink per device named after its USB serial number. `ttyACM0`
+  is just "the first one plugged in" and changes after a power-cycle; the by-id name doesn't.
+- **DTR / RTS:** two spare "modem control" output lines of the serial port. The DevKitC wires them through
+  two transistors to the chip's **EN** (reset) and **IO0** (boot mode) pins. RTS asserted with DTR not
+  asserted pulls EN low = chip held in reset; releasing it boots normally. Both asserted = no effect (the
+  circuit only acts when they differ), which is why opening the port with both lines off doesn't reset.
+  esptool uses the other combination (IO0 low during reset) to enter the ROM download mode.
+- **Glitch byte:** while EN toggles, the TX line floats briefly and the receiver decodes junk (`0x80`).
+  Robust parsers ignore non-printable bytes.
+- **esptool / merged image:** esptool talks to the chip's ROM bootloader over the same serial port. A
+  merged image contains bootloader + partition table + app at their offsets, so one write at `0x0` does it.
+- **uhubctl / per-port power switching (ppps):** USB hubs may switch VBUS per port. uhubctl asks the hub
+  (USB control request, or Linux's sysfs `.../3-4-port1/disable`) to turn a port off and on: a real power cut.
+- **USB enumeration:** after power-on the host resets the device, reads its descriptors, assigns an
+  address, binds a driver (cdc_acm), and udev creates `/dev/ttyACMn` and the by-id link (~0.4 s here).
+- **sysfs `authorized`:** writing `0` makes the kernel unbind and forget a USB device as if unplugged,
+  while it stays powered. Only re-enumeration (power-cycle) brings it back: a realistic "USB drop".
+- **udev rules:** run as root when devices appear; used here to give the `dialout` group access, so the
+  agent doesn't need root. Match keys: `ATTR` = this device, `ATTRS` = this device or any parent.
+- **USB gadget (g_serial):** the Pi Zero's USB port can act as a *device*; `g_serial` makes the Pi look
+  like a USB serial adapter to the host, so the agent gets a console that works without network.
+- **SSH as a health check:** `ssh host true` proves network, sshd, login and a process start all work,
+  i.e. the OS is usable; ping only proves the kernel answers ICMP. BatchMode=yes means "fail instead of
+  prompting for a password"; ConnectTimeout bounds a dead host.
+- **sudoers NOPASSWD + root-owned scripts:** the agent may run exactly `reboot`, `poweroff` and
+  `/usr/local/sbin/fleet-*` as root. Those scripts must be root-owned, or the fleet user could edit them and
+  become root.
+- **sysrq `c`:** writing `c` to `/proc/sysrq-trigger` makes the kernel panic on purpose; with no
+  `panic=` timeout it never reboots, so only a power-cycle helps.
+
+## 8. The recovery flow on real hardware (esp-hang on an AVAILABLE board)
+
+1. `fleet-inject esp-hang esp-02` writes `\nHANG\n`; the firmware prints `HANGING` and spins.
+2. Next heartbeat (≤10 s): `Agent.probeAll` -> `health` (not leased) -> `esp32.Driver.Probe`: acquire the
+   semaphore, open the port (DTR/RTS off), write `\nPING\n`, `waitLine` sees no PONG in 2 s -> `ErrNoResponse`.
+3. Heartbeat says unhealthy -> fleetd `handleHeartbeat` moves AVAILABLE -> RECOVERING.
+4. Within 1 s the `Recoverer` dispatches `Recover{reflash:false}` with the device's current token.
+5. Agent `execute` -> fencing check -> `recover` (not dirty) -> `recovery.Recover`: probe (5 s limit)
+   fails -> `Reboot` (5 s limit): DTR false, RTS true 100 ms, RTS false, wait for `READY` -> probe -> PONG.
+6. Result OK, step `reboot` -> fleetd moves RECOVERING -> AVAILABLE and NOTIFYs waiting Reserves.
+
+Crashloop takes the same path but reboot and power-cycle probes fail, so the ladder reaches `Flash(nil)`
+= esptool with the model's golden image (90 s limit). A USB drop fails reboot (port missing), and the
+power-cycle re-enumerates the device.
+
+## 9. More interview questions (Phases 4–6)
+
+1. **Why open the serial port per operation?** esptool needs exclusive access to the same port; per-op
+   open (~40 ms) avoids handing a long-lived port back and forth.
+2. **Why a channel as a per-device lock instead of sync.Mutex?** Acquiring must give up when the context
+   ends (a probe shouldn't wait behind a 27 s flash forever); `Mutex.Lock` can't be cancelled, a `select`
+   on a 1-slot channel and `ctx.Done()` can.
+3. **How do you reset an ESP32 from the host?** Pulse RTS with DTR de-asserted: the auto-reset circuit
+   pulls EN low; release it and the chip boots normally and prints READY.
+4. **Why didn't READY match at first?** A glitch byte (`0x80`) arrived in front of it during reset;
+   comparing only printable ASCII fixed it. Found on hardware, then turned into a unit test.
+5. **Why is a missing by-id path "not responding" and not "unknown device"?** UNKNOWN_DEVICE makes fleetd
+   mark the device OFFLINE and recovery stop; a USB drop is exactly what power-cycle fixes.
+6. **Why does PowerCycle wait for PONG rather than READY?** The chip boots as soon as power returns,
+   usually before the USB bridge has enumerated, so READY is printed before the port can be opened.
+7. **What did `cmd.WaitDelay` fix?** `CommandContext` kills the process on timeout, but `Wait` also waits
+   for its output pipes; a child holding them kept a "timed-out" flash running. WaitDelay bounds that.
+8. **How does the agent avoid PINGing a device someone is using?** fleetd sends LeaseState (full set of
+   leased IDs) after every heartbeat; for leased devices the agent only checks the by-id path exists.
+9. **Why send the full set rather than lease/unlease events?** Level-triggered: a lost message is fixed
+   by the next one; events would need exactly-once delivery and replay after reconnect.
+10. **Why per-step timeouts?** Without them a hung reboot could consume the whole 20-minute command
+    budget and the ladder would never reach power-cycle or reflash.
+11. **How do you test a timeout path without hardware?** A fake driver whose Reboot blocks until ctx ends,
+    plus a 50 ms step timeout; assert the ladder escalates to power-cycle quickly.
+12. **How is a USB drop injected without unplugging?** Write `0` to the device's sysfs `authorized`; the
+    kernel disconnects it but it stays powered, so only re-enumeration (power-cycle) brings it back.
+13. **Why does the agent not run as root?** Least privilege: udev rules grant the dialout group exactly
+    the serial ports, hub port power and `authorized` files it needs.
+14. **Why are the Pi scripts root-owned in /usr/local/sbin?** sudoers lets `fleet` run them as root
+    without a password; if `fleet` could edit them, that would be a root shell.
+15. **Why do Pi timeouts dominate the design?** SSH returns ~3 min after a reboot (Wi-Fi + mDNS); the
+    worst-case ladder is ~14 min, so the agent command timeout became 20 min and fleetd's 21 min (fleetd's
+    must exceed the agent's so the agent reports first).
+
+## 10. Results
+
+See `docs/results/recovery-campaign.md`: esp-hang -> reboot (2.3 s), usb-drop -> powercycle (2.9 s),
+esp-crashloop -> reflash (38 s); full-stack demo: dirty release -> reflash, injected hang on an AVAILABLE
+board recovered automatically in 17 s. Pi: reboot 2 min 54 s, power-cycle 3 min 16 s (driver tests).

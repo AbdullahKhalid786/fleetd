@@ -75,7 +75,10 @@ Raw boot output after an RTS reset (note the glitch byte before READY):
 | power on -> SSH up | 1 | 170.4 s | 300 s |
 
 The kernel is up (gadget back) within about 35–56 s; the remaining ~2 minutes until SSH answers are
-Wi-Fi joining the phone hotspot plus mDNS. This dominates every Pi timeout. The worst-case Pi ladder
-(probe 15 s + reboot 300 s + power-cycle 60 s + 300 s) is about 11.5 min, more than the old 10 min
-command timeout, so the hardware agent config uses `command_timeout: 20m` and fleetd
-`--recovery-timeout 21m`.
+Wi-Fi joining the phone hotspot plus mDNS. This dominates every Pi timeout. Driver step timeouts:
+probe 15 s, reboot 390 s (60 s down + 300 s up + 30 s), power-cycle 393 s. The worst-case Pi ladder
+(probe + reboot + probe + power-cycle + probe) is about 14 min, more than the old 10 min command
+timeout, so the hardware agent config uses `command_timeout: 20m` and fleetd `--recovery-timeout 21m`.
+
+Driver-level hardware runs: Pi `Reboot` 2 min 54 s, `PowerCycle` (clean poweroff + cut + boot)
+3 min 16 s.
