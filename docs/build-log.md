@@ -516,6 +516,68 @@ runs in `make test`; `go test -short` skips it. A run takes ~40 s with `-race`.
 - **Docker socket shortcut:** `chmod 666 /var/run/docker.sock` was used because the Claude Code shell
   predated the `docker` group. It resets when Docker restarts; re-login fixes it properly.
 
+## Phase 4.1: firmware build
+
+- **`make firmware`** compiles every sketch in `SKETCHES` (golden, crashloop) with arduino-cli (esp32
+  core 4.0.0, fqbn `esp32:esp32:esp32s3`) and copies the *merged* image to
+  `firmware/<sketch>/build/<sketch>.merged.bin`. A merged image holds bootloader, partition table and
+  app at their offsets in one file, so it is always written at `0x0`; the driver never needs to know
+  the offsets. It is 4 MB (padded to the configured flash size), which is why a flash takes ~27 s.
+  `firmware/*/build/` is gitignored: images are build output, rebuilt from source on the agent host.
+- **Golden sketch is now strictly line-oriented**: a fixed 32-byte buffer, a command runs only on `\n`,
+  an over-long line is discarded as a whole, no Arduino `String` (heap fragmentation on a device that
+  never reboots). `readStringUntil` was rejected because it acts on partial input after its 1 s timeout.
+  `LINE_MAX` clashed with a libc macro, hence `LINE_CAP`.
+- **Crashloop sketch** prints `CRASHLOOP` (never `READY`/`PONG`), waits 300 ms, then writes through a
+  null pointer: the ESP-IDF panic handler reboots the chip and it happens again forever. Reboot and
+  power-cycle can't fix it; only a reflash can, which is the point of the fault.
+- **`buf` was missing on this laptop**, so `make lint` failed; installed with `go install
+  github.com/bufbuild/buf/cmd/buf@latest` (a dev tool binary, not a module dependency).
+
+## Phase 4.2: esp32 driver (`internal/driver/esp32`, `internal/driver/hub`)
+
+- **Library:** `go.bug.st/serial` **v1.8.0**, the newest version, whose `go` line is exactly 1.25
+  (added with `GOTOOLCHAIN=local`; go.mod still says `go 1.25.0`).
+- **Open per operation, not a long-lived port.** Every Probe/Reboot opens the port, works, closes it.
+  esptool needs exclusive access to the same port, and an always-open port would have to be handed
+  over and back. Opening costs ~40 ms.
+- **Open with DTR and RTS de-asserted** (`InitialStatusBits`). Measured: opening the port does **not**
+  reset the boards (no `READY` within 2 s of open, 3/3 boards).
+- **Per-device lock is a 1-slot channel (semaphore), not `sync.Mutex`.** Acquiring it must give up when
+  the context ends (a probe must not wait forever behind a 27 s flash or an open console);
+  `Mutex.Lock` can't be interrupted. C++ analogy: a `std::counting_semaphore<1>` with `try_acquire_for`.
+  Python: `asyncio.Semaphore(1)` inside `asyncio.wait_for`.
+- **Console holds the lock until Close** (released exactly once via `sync.Once`), so no probe or flash can
+  share the port with an interactive user.
+- **Probe sends `\nPING\n`** — the leading newline terminates any partial line left in the firmware's
+  buffer by noise; the firmware ignores the resulting empty line. Lines before `PONG` are skipped.
+- **Reset glitch byte (found on hardware):** after the RTS reset the first line arrives as
+  `\x80READY\r\n` — the UART line glitches while EN toggles. An exact match never saw `READY`. Lines are
+  now compared after keeping only printable ASCII (`printable`). Captured raw boot output is in the
+  serial.go comment and `docs/hardware.md`.
+- **Reboot** = DTR false, RTS true (EN low) for 100 ms, input buffer flushed, RTS false, wait for `READY`.
+  Verified that DTR=true+RTS=true does *not* reset (the auto-reset circuit needs the lines to differ).
+- **A missing by-id path is `ErrNoResponse`, not `ErrUnknownDevice`.** UNKNOWN_DEVICE makes fleetd mark
+  the device OFFLINE and `recovery.Recover` stop immediately; a USB drop is exactly what power-cycle
+  fixes, so it must look like "not answering". `ErrUnknownDevice` is reserved for IDs not in the config.
+- **PowerCycle waits for PONG, not READY**: power returns to the chip and the USB-UART bridge at the same
+  moment, the chip prints `READY` within ~150 ms, usually before the bridge has enumerated and the port
+  can be opened. So after the by-id path reappears it pings until healthy (`waitHealthy`).
+- **uhubctl exits 0 when it finds no hub** (e.g. no permission), so `hub.run` also requires
+  `Sent power` in its output; otherwise the error includes uhubctl's output.
+- **Flash** runs `esptool --chip esp32s3 --port <by-id> --before default-reset --after hard-reset
+  write-flash 0x0 <file>` via `exec.CommandContext`. A user image is written to a temp file first and
+  removed afterwards; nil/empty = the golden image for the device's **model** (`golden_images` in the agent
+  config, keyed by model). On failure the error carries the last 20 lines of esptool output.
+- **`cmd.WaitDelay` (found by a unit test):** `CommandContext` kills the process when ctx ends, but if a
+  child process inherited its stdout pipe, `Wait` keeps blocking until the pipe closes — so a "timed-out"
+  flash could run on. `WaitDelay = 2s` makes Wait give up on the pipes 2 s after the kill.
+- **Agent config** gained `golden_images` (model -> path) and optional `tools` (esptool, uhubctl, ssh,
+  rpiboot paths; empty = PATH). Driver factories now receive the whole config.
+- **Tests:** unit tests use a fake port (scripted firmware replies, records DTR/RTS changes) and shell
+  scripts standing in for esptool/uhubctl. Hardware tests (`//go:build hardware`, `make hwtest`) read
+  `deploy/agent.hardware.yaml`.
+
 ---
 
 # STUDY GUIDE

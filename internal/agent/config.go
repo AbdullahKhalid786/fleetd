@@ -27,6 +27,13 @@ type Config struct {
 	StateFile string         `yaml:"state_file"`
 	Devices   []DeviceConfig `yaml:"devices"`
 
+	// GoldenImages maps a device model to its golden image on this host: what Flash with an empty
+	// image (recovery's reflash) writes. ESP32: a merged .bin. Pi: see docs/spec.md section 8.
+	GoldenImages map[string]string `yaml:"golden_images"`
+	// Tools optionally overrides where external tools live ("" = look them up in PATH). Useful
+	// under systemd, whose PATH doesn't include ~/.local/bin.
+	Tools Tools `yaml:"tools"`
+
 	// Optional tuning; zero means the default.
 	HeartbeatInterval time.Duration `yaml:"heartbeat_interval"` // default 10s
 	ProbeTimeout      time.Duration `yaml:"probe_timeout"`      // default 5s
@@ -35,11 +42,19 @@ type Config struct {
 	ReconnectMax      time.Duration `yaml:"reconnect_max"`      // default 30s
 }
 
+// Tools are the external programs real drivers run.
+type Tools struct {
+	Esptool string `yaml:"esptool"`
+	Uhubctl string `yaml:"uhubctl"`
+	SSH     string `yaml:"ssh"`
+	Rpiboot string `yaml:"rpiboot"`
+}
+
 // DeviceConfig describes one attached device.
 type DeviceConfig struct {
 	ID          string            `yaml:"id"`
 	Model       string            `yaml:"model"`
-	Driver      string            `yaml:"driver"`       // "fake" (esp32 and pi arrive in Phases 4–6)
+	Driver      string            `yaml:"driver"`       // "fake", "esp32" or "pi"
 	ByIDPath    string            `yaml:"by_id_path"`   // /dev/serial/by-id/...; optional for fake
 	HubLocation string            `yaml:"hub_location"` // uhubctl -l value, e.g. "1-1"
 	HubPort     int               `yaml:"hub_port"`     // uhubctl -p value

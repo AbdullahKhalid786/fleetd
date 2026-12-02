@@ -58,7 +58,7 @@ func New(cfg Config, log *slog.Logger) (*Agent, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: unknown driver %q", ErrInvalidConfig, name)
 		}
-		drv, err := factory(devs)
+		drv, err := factory(cfg, devs)
 		if err != nil {
 			return nil, fmt.Errorf("create %s driver: %w", name, err)
 		}

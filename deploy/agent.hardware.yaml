@@ -1,0 +1,35 @@
+# Real agent config for the agent host, generated from docs/hardware.md.
+# Used by `make hwtest` and the local full-stack demo. Paths are relative to the repo root.
+host_id: agent-laptop
+fleetd_address: localhost:7070
+state_file: /var/tmp/fleet-agent-fencing.json
+
+# Pi timings are measured (docs/hardware.md); an SSH probe on the Zero W needs more than 5 s headroom.
+probe_timeout: 8s
+command_timeout: 10m
+
+golden_images:
+  esp32-s3: firmware/golden/build/golden.merged.bin
+
+devices:
+  - id: esp-01
+    model: esp32-s3
+    driver: esp32
+    by_id_path: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C4C183574-if00
+    hub_location: "3-4"
+    hub_port: 1
+    labels: {board: devkitc-1}
+  - id: esp-02
+    model: esp32-s3
+    driver: esp32
+    by_id_path: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C4C165832-if00
+    hub_location: "3-4"
+    hub_port: 2
+    labels: {board: devkitc-1}
+  - id: esp-03
+    model: esp32-s3
+    driver: esp32
+    by_id_path: /dev/serial/by-id/usb-1a86_USB_Single_Serial_5C4C184395-if00
+    hub_location: "3-4"
+    hub_port: 3
+    labels: {board: devkitc-1}

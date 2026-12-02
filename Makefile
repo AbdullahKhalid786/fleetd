@@ -1,4 +1,4 @@
-.PHONY: build test property lint proto firmware
+.PHONY: build test property lint proto firmware hwtest
 
 build:
 	go build -o bin/ ./cmd/...
@@ -30,3 +30,8 @@ firmware:
 		arduino-cli compile --fqbn $(FQBN) --output-dir firmware/$$s/build firmware/$$s || exit 1; \
 		cp firmware/$$s/build/$$s.ino.merged.bin firmware/$$s/build/$$s.merged.bin; \
 	done
+
+# Hardware tests (build tag `hardware`): run on the agent host with the devices from
+# deploy/agent.hardware.yaml attached. Sequential (-p 1): packages share the same physical devices.
+hwtest: firmware
+	go test -tags hardware -count=1 -p 1 -timeout 60m -v ./internal/driver/... ./internal/recovery/...
