@@ -5,8 +5,8 @@ fleetd_address: localhost:7070
 state_file: /var/tmp/fleet-agent-fencing.json
 
 # Pi timings are measured (docs/hardware.md); an SSH probe on the Zero W needs more than 5 s headroom.
-probe_timeout: 8s
-command_timeout: 10m
+probe_timeout: 15s
+command_timeout: 20m   # worst-case Pi ladder ~11.5 min; run fleetd with --recovery-timeout 21m
 
 golden_images:
   esp32-s3: firmware/golden/build/golden.merged.bin
@@ -33,3 +33,11 @@ devices:
     hub_location: "3-4"
     hub_port: 3
     labels: {board: devkitc-1}
+  - id: pi-01
+    model: pi-zero-w
+    driver: pi
+    ssh_host: pi-01
+    by_id_path: /dev/serial/by-id/usb-fleetd_pi-01_pi01-if00
+    hub_location: "3-4"
+    hub_port: 4
+    labels: {board: pi-zero-w}

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/driver"
 	"github.com/AbdullahKhalid786/fleetd/internal/driver/fake"
@@ -182,5 +183,33 @@ func TestRecoverSkipsFailedStep(t *testing.T) {
 	want := []string{"probe esp-01", "reboot esp-01", "powercycle esp-01", "probe esp-01"}
 	if !slices.Equal(spy.Calls(), want) {
 		t.Errorf("Calls = %q\nwant    %q", spy.Calls(), want)
+	}
+}
+
+// hungRebootDriver's Reboot blocks until its context ends, like a reset that never completes.
+// It provides step timeouts, so Recover must cut the reboot short and escalate.
+type hungRebootDriver struct{ *fake.Driver }
+
+func (h hungRebootDriver) Reboot(ctx context.Context, id string) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+
+func (h hungRebootDriver) StepTimeouts() driver.StepTimeouts {
+	return driver.StepTimeouts{Reboot: 50 * time.Millisecond}
+}
+
+func TestRecoverHungStepTimesOut(t *testing.T) {
+	f := fake.New(driver.DeviceInfo{ID: "d1"})
+	f.Break("d1", 1) // initial probe fails; the timed-out reboot is skipped; probe after powercycle passes
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	start := time.Now()
+	step, err := Recover(ctx, hungRebootDriver{f}, "d1", nil)
+	if err != nil || step != "powercycle" {
+		t.Fatalf("step=%q err=%v, want powercycle after the hung reboot timed out", step, err)
+	}
+	if time.Since(start) > time.Second {
+		t.Errorf("took %v: the hung reboot consumed the overall deadline", time.Since(start))
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"time"
 )
 
 // Sentinel errors shared by all drivers. Check them with errors.Is.
@@ -38,4 +39,23 @@ type Driver interface {
 	// Console opens a byte stream to the device's console. The caller
 	// must Close it.
 	Console(ctx context.Context, id string) (io.ReadWriteCloser, error)
+}
+
+// PresenceChecker is implemented by drivers that can tell whether a device is still attached
+// without talking to it. The agent uses it instead of Probe for LEASED devices, which may be
+// running user firmware that must not receive health-check traffic.
+type PresenceChecker interface {
+	Present(ctx context.Context, id string) error
+}
+
+// StepTimeouts bounds each recovery step for one hardware type, so a hung step cannot consume
+// the whole command deadline. Zero means "no limit beyond the caller's context".
+type StepTimeouts struct {
+	Probe, Reboot, PowerCycle, Flash time.Duration
+}
+
+// TimeoutProvider is implemented by drivers that know their own step timeouts (from the measured
+// timings in docs/hardware.md).
+type TimeoutProvider interface {
+	StepTimeouts() StepTimeouts
 }

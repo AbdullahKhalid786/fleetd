@@ -115,6 +115,7 @@ func (s *AgentServer) Connect(stream agentStream) error {
 	s.attach(sess, inventory)
 	defer s.detach(sess)
 	s.log.Info("agent connected", "host", host, "devices", len(inventory))
+	s.sendLeaseState(ctx, sess)
 
 	// Receive in a separate goroutine so this one can also react to
 	// shutdown or replacement. When Connect returns, gRPC cancels the
@@ -198,6 +199,7 @@ func (s *AgentServer) handle(ctx context.Context, sess *agentSession, msg *fleet
 	switch m := msg.GetMsg().(type) {
 	case *fleetdv1.ConnectRequest_Heartbeat:
 		s.handleHeartbeat(ctx, sess.host, m.Heartbeat)
+		s.sendLeaseState(ctx, sess)
 	case *fleetdv1.ConnectRequest_CommandResult:
 		sess.deliver(m.CommandResult)
 	case *fleetdv1.ConnectRequest_Hello:
@@ -231,6 +233,21 @@ func (s *AgentServer) handleHeartbeat(ctx context.Context, host string, hb *flee
 		default:
 			s.log.Error("move unhealthy device to recovering failed", "device", h.GetDeviceId(), "err", err)
 		}
+	}
+}
+
+// sendLeaseState tells the agent which of its devices are LEASED, so it stops PINGing them. Errors
+// are only logged: the next heartbeat sends the full state again.
+func (s *AgentServer) sendLeaseState(ctx context.Context, sess *agentSession) {
+	ids, err := store.LeasedDeviceIDs(ctx, s.pool, sess.host)
+	if err != nil {
+		s.log.Error("lease state query failed", "host", sess.host, "err", err)
+		return
+	}
+	msg := &fleetdv1.ConnectResponse{Msg: &fleetdv1.ConnectResponse_LeaseState{
+		LeaseState: &fleetdv1.LeaseState{LeasedDeviceIds: ids}}}
+	if err := sess.send(msg); err != nil {
+		s.log.Warn("send lease state failed", "host", sess.host, "err", err)
 	}
 }
 

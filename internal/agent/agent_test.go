@@ -191,3 +191,67 @@ func TestAgentReconnectsAndResendsHello(t *testing.T) {
 		t.Fatalf("after reconnect first message = %v, %v; want Hello", msg, err)
 	}
 }
+
+// A leased device must not be probed (the fake has no presence check, so it is skipped entirely);
+// once fleetd's LeaseState no longer lists it, probing resumes.
+func TestLeasedDeviceNotProbed(t *testing.T) {
+	a, ff := startAgent(t)
+	s := nextStream(t, ff)
+	recvUntil(t, s, func(m *fleetdv1.ConnectRequest) bool { return m.GetHello() != nil })
+	f := a.Driver("esp-01").(*fake.Driver)
+
+	if err := s.Send(&fleetdv1.ConnectResponse{Msg: &fleetdv1.ConnectResponse_LeaseState{
+		LeaseState: &fleetdv1.LeaseState{LeasedDeviceIds: []string{"esp-01"}}}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(100 * time.Millisecond) // let the in-flight heartbeat round finish
+	before := countCalls(f, "probe esp-01")
+	time.Sleep(200 * time.Millisecond) // ~4 heartbeat rounds
+	if n := countCalls(f, "probe esp-01") - before; n != 0 {
+		t.Fatalf("leased device probed %d times", n)
+	}
+
+	if err := s.Send(&fleetdv1.ConnectResponse{Msg: &fleetdv1.ConnectResponse_LeaseState{
+		LeaseState: &fleetdv1.LeaseState{}}}); err != nil {
+		t.Fatal(err)
+	}
+	time.Sleep(200 * time.Millisecond)
+	if countCalls(f, "probe esp-01") == before {
+		t.Fatal("probing did not resume after the lease ended")
+	}
+}
+
+// User firmware flashed during a lease makes the next Recover reflash first.
+func TestDirtyDeviceReflashedOnRecover(t *testing.T) {
+	a, ff := startAgent(t)
+	s := nextStream(t, ff)
+	f := a.Driver("esp-01").(*fake.Driver)
+	res := sendCommand(t, s, &fleetdv1.Command{CommandId: "c1", DeviceId: "esp-01", FencingToken: 1,
+		Action: &fleetdv1.Command_Flash{Flash: &fleetdv1.Flash{Image: []byte("user")}}})
+	if res.GetStatus() != fleetdv1.CommandStatus_COMMAND_STATUS_OK {
+		t.Fatalf("flash: %v", res)
+	}
+	flashes := countCalls(f, "flash esp-01")
+	res = sendCommand(t, s, recoverCmd("c2", "esp-01", 2))
+	if res.GetStatus() != fleetdv1.CommandStatus_COMMAND_STATUS_OK || res.GetRecoveryStep() != "reflash" {
+		t.Fatalf("recover: %v, want OK with step reflash", res)
+	}
+	if countCalls(f, "flash esp-01") != flashes+1 {
+		t.Error("no golden flash before the ladder")
+	}
+	// Clean now: another Recover does not reflash.
+	res = sendCommand(t, s, recoverCmd("c3", "esp-01", 2))
+	if res.GetRecoveryStep() != "none" {
+		t.Errorf("second recover step %q, want none", res.GetRecoveryStep())
+	}
+}
+
+func countCalls(f *fake.Driver, call string) int {
+	n := 0
+	for _, c := range f.Calls() {
+		if c == call {
+			n++
+		}
+	}
+	return n
+}

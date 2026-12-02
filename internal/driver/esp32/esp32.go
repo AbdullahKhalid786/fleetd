@@ -22,8 +22,32 @@ import (
 	"github.com/AbdullahKhalid786/fleetd/internal/driver/hub"
 )
 
-// Compile-time check that *Driver implements driver.Driver.
-var _ driver.Driver = (*Driver)(nil)
+// Compile-time checks.
+var (
+	_ driver.Driver          = (*Driver)(nil)
+	_ driver.PresenceChecker = (*Driver)(nil)
+	_ driver.TimeoutProvider = (*Driver)(nil)
+)
+
+// StepTimeouts are the recovery step limits, from docs/hardware.md with ample headroom:
+// probe measured < 0.1 s, reboot 0.25 s, power-cycle 2.7 s, flash 27 s.
+func (d *Driver) StepTimeouts() driver.StepTimeouts {
+	return driver.StepTimeouts{Probe: 5 * time.Second, Reboot: 5 * time.Second,
+		PowerCycle: 20 * time.Second, Flash: 90 * time.Second}
+}
+
+// Present reports whether the device's by-id path exists, without touching the port: the health
+// check used while the device is leased (it may be running user firmware).
+func (d *Driver) Present(ctx context.Context, id string) error {
+	dev := d.devices[id]
+	if dev == nil {
+		return fmt.Errorf("present %s: %w", id, driver.ErrUnknownDevice)
+	}
+	if !hub.Exists(dev.ByIDPath) {
+		return fmt.Errorf("present %s: %s missing: %w", id, dev.ByIDPath, driver.ErrNoResponse)
+	}
+	return nil
+}
 
 // ErrNoGolden means Flash was asked for the golden image but none is configured or readable.
 var ErrNoGolden = errors.New("no golden image configured")
@@ -61,7 +85,7 @@ var DefaultTimeouts = Timeouts{
 type Config struct {
 	Devices  []Device
 	Golden   map[string]string // model -> golden merged .bin, flashed when Flash gets an empty image
-	Esptool  string // esptool binary; "" = "esptool" from PATH
+	Esptool  string            // esptool binary; "" = "esptool" from PATH
 	Hub      hub.Hub
 	Timeouts Timeouts
 }

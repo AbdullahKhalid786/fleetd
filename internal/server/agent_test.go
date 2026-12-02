@@ -135,11 +135,10 @@ func TestDispatch(t *testing.T) {
 
 	// Play the agent: answer the first command we receive.
 	go func() {
-		msg, err := s.Recv()
+		cmd, err := recvCommand(s)
 		if err != nil {
 			return
 		}
-		cmd := msg.GetCommand()
 		s.Send(&fleetdv1.ConnectRequest{Msg: &fleetdv1.ConnectRequest_CommandResult{CommandResult: &fleetdv1.CommandResult{
 			CommandId: cmd.GetCommandId(), Status: fleetdv1.CommandStatus_COMMAND_STATUS_OK, RecoveryStep: "reboot",
 		}}})
@@ -155,7 +154,7 @@ func TestDispatch(t *testing.T) {
 
 	// No answer this time: the stream closes while Dispatch waits.
 	go func() {
-		s.Recv()
+		recvCommand(s)
 		s.CloseSend()
 	}()
 	if _, err := as.Dispatch(ctx, "host-a", &fleetdv1.Command{DeviceId: "esp-01"}); !errors.Is(err, ErrAgentNotConnected) {
@@ -184,8 +183,41 @@ func TestNewStreamReplacesOld(t *testing.T) {
 
 	fresh := open()
 	fresh.Send(hello("host-a", "esp-01"))
-	if _, err := old.Recv(); status.Code(err) != codes.Aborted {
+	if _, err := recvCommand(old); status.Code(err) != codes.Aborted {
 		t.Errorf("old stream err = %v, want Aborted", err)
 	}
 	waitFor(t, "still connected via new stream", func() bool { return as.Connected("host-a") })
+}
+
+// recvCommand returns the next Command, skipping LeaseState messages (fleetd sends one after Hello
+// and after every heartbeat).
+func recvCommand(s agentClientStream) (*fleetdv1.Command, error) {
+	for {
+		msg, err := s.Recv()
+		if err != nil {
+			return nil, err
+		}
+		if cmd := msg.GetCommand(); cmd != nil {
+			return cmd, nil
+		}
+	}
+}
+
+func TestLeaseStateSentAfterHelloAndHeartbeat(t *testing.T) {
+	as, pool, open := newAgentServer(t)
+	s := open()
+	s.Send(hello("host-a", "esp-01", "esp-02"))
+	msg, err := s.Recv()
+	if err != nil || msg.GetLeaseState() == nil || len(msg.GetLeaseState().GetLeasedDeviceIds()) != 0 {
+		t.Fatalf("after hello got %v, %v; want empty LeaseState", msg, err)
+	}
+	waitFor(t, "agent registered", func() bool { return as.Connected("host-a") })
+	if _, err := pool.Exec(context.Background(), `UPDATE devices SET state = 'LEASED' WHERE id = 'esp-02'`); err != nil {
+		t.Fatal(err)
+	}
+	s.Send(&fleetdv1.ConnectRequest{Msg: &fleetdv1.ConnectRequest_Heartbeat{Heartbeat: &fleetdv1.Heartbeat{}}})
+	msg, err = s.Recv()
+	if ids := msg.GetLeaseState().GetLeasedDeviceIds(); err != nil || len(ids) != 1 || ids[0] != "esp-02" {
+		t.Fatalf("after heartbeat got %v, %v; want LeaseState [esp-02]", msg, err)
+	}
 }

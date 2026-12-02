@@ -33,6 +33,7 @@ func run() error {
 		dbURL          = flag.String("db-url", envOr("FLEETD_DATABASE_URL", "postgres://fleetd:fleetd@localhost:5432/fleetd?sslmode=disable"), "PostgreSQL URL (FLEETD_DATABASE_URL)")
 		listenAddr     = flag.String("listen", envOr("FLEETD_LISTEN", ":7070"), "gRPC listen address (FLEETD_LISTEN)")
 		reaperInterval = flag.Duration("reaper-interval", envDuration("FLEETD_REAPER_INTERVAL", 5*time.Second), "how often expired leases are reaped (FLEETD_REAPER_INTERVAL)")
+		recoveryTO     = flag.Duration("recovery-timeout", envDuration("FLEETD_RECOVERY_TIMEOUT", 11*time.Minute), "max time one Recover command may take; keep above the agent's command_timeout (FLEETD_RECOVERY_TIMEOUT)")
 		devSeed        = flag.Bool("dev-seed", os.Getenv("FLEETD_DEV_SEED") == "true", "also run an in-process agent with 3 fake devices, for local testing (FLEETD_DEV_SEED=true)")
 	)
 	flag.Parse()
@@ -55,8 +56,9 @@ func run() error {
 	return controlplane.Run(ctx, controlplane.Config{
 		DatabaseURL:    *dbURL,
 		Listener:       lis,
-		ReaperInterval: *reaperInterval,
-		Log:            log,
+		ReaperInterval:  *reaperInterval,
+		RecoveryTimeout: *recoveryTO,
+		Log:             log,
 	})
 }
 

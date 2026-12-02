@@ -58,6 +58,7 @@ type DeviceConfig struct {
 	ByIDPath    string            `yaml:"by_id_path"`   // /dev/serial/by-id/...; optional for fake
 	HubLocation string            `yaml:"hub_location"` // uhubctl -l value, e.g. "1-1"
 	HubPort     int               `yaml:"hub_port"`     // uhubctl -p value
+	SSHHost     string            `yaml:"ssh_host"`     // pi only: ssh destination (e.g. a ~/.ssh/config alias)
 	Labels      map[string]string `yaml:"labels"`
 }
 

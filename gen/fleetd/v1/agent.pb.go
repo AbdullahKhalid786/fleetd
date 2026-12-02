@@ -205,6 +205,7 @@ type ConnectResponse struct {
 	// Types that are valid to be assigned to Msg:
 	//
 	//	*ConnectResponse_Command
+	//	*ConnectResponse_LeaseState
 	Msg           isConnectResponse_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -256,6 +257,15 @@ func (x *ConnectResponse) GetCommand() *Command {
 	return nil
 }
 
+func (x *ConnectResponse) GetLeaseState() *LeaseState {
+	if x != nil {
+		if x, ok := x.Msg.(*ConnectResponse_LeaseState); ok {
+			return x.LeaseState
+		}
+	}
+	return nil
+}
+
 type isConnectResponse_Msg interface {
 	isConnectResponse_Msg()
 }
@@ -264,7 +274,61 @@ type ConnectResponse_Command struct {
 	Command *Command `protobuf:"bytes,1,opt,name=command,proto3,oneof"`
 }
 
+type ConnectResponse_LeaseState struct {
+	LeaseState *LeaseState `protobuf:"bytes,2,opt,name=lease_state,json=leaseState,proto3,oneof"`
+}
+
 func (*ConnectResponse_Command) isConnectResponse_Msg() {}
+
+func (*ConnectResponse_LeaseState) isConnectResponse_Msg() {}
+
+// LeaseState tells the agent which of its devices are currently LEASED. fleetd sends it after
+// Hello and after every Heartbeat: always the full set (level-triggered), never a delta. The agent
+// never sends PING-style probes to a leased device, which may be running user firmware; it only
+// checks that the device is still present.
+type LeaseState struct {
+	state           protoimpl.MessageState `protogen:"open.v1"`
+	LeasedDeviceIds []string               `protobuf:"bytes,1,rep,name=leased_device_ids,json=leasedDeviceIds,proto3" json:"leased_device_ids,omitempty"`
+	unknownFields   protoimpl.UnknownFields
+	sizeCache       protoimpl.SizeCache
+}
+
+func (x *LeaseState) Reset() {
+	*x = LeaseState{}
+	mi := &file_fleetd_v1_agent_proto_msgTypes[2]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *LeaseState) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*LeaseState) ProtoMessage() {}
+
+func (x *LeaseState) ProtoReflect() protoreflect.Message {
+	mi := &file_fleetd_v1_agent_proto_msgTypes[2]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use LeaseState.ProtoReflect.Descriptor instead.
+func (*LeaseState) Descriptor() ([]byte, []int) {
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{2}
+}
+
+func (x *LeaseState) GetLeasedDeviceIds() []string {
+	if x != nil {
+		return x.LeasedDeviceIds
+	}
+	return nil
+}
 
 // AgentDevice is a device as the agent sees it. State and fencing are
 // owned by fleetd, so they are not here.
@@ -279,7 +343,7 @@ type AgentDevice struct {
 
 func (x *AgentDevice) Reset() {
 	*x = AgentDevice{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[2]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[3]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -291,7 +355,7 @@ func (x *AgentDevice) String() string {
 func (*AgentDevice) ProtoMessage() {}
 
 func (x *AgentDevice) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[2]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[3]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -304,7 +368,7 @@ func (x *AgentDevice) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AgentDevice.ProtoReflect.Descriptor instead.
 func (*AgentDevice) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{2}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{3}
 }
 
 func (x *AgentDevice) GetId() string {
@@ -338,7 +402,7 @@ type Hello struct {
 
 func (x *Hello) Reset() {
 	*x = Hello{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[3]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -350,7 +414,7 @@ func (x *Hello) String() string {
 func (*Hello) ProtoMessage() {}
 
 func (x *Hello) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[3]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -363,7 +427,7 @@ func (x *Hello) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Hello.ProtoReflect.Descriptor instead.
 func (*Hello) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{3}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Hello) GetHostId() string {
@@ -389,7 +453,7 @@ type Heartbeat struct {
 
 func (x *Heartbeat) Reset() {
 	*x = Heartbeat{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[4]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -401,7 +465,7 @@ func (x *Heartbeat) String() string {
 func (*Heartbeat) ProtoMessage() {}
 
 func (x *Heartbeat) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[4]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -414,7 +478,7 @@ func (x *Heartbeat) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heartbeat.ProtoReflect.Descriptor instead.
 func (*Heartbeat) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{4}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Heartbeat) GetHealth() []*DeviceHealth {
@@ -436,7 +500,7 @@ type DeviceHealth struct {
 
 func (x *DeviceHealth) Reset() {
 	*x = DeviceHealth{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[5]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -448,7 +512,7 @@ func (x *DeviceHealth) String() string {
 func (*DeviceHealth) ProtoMessage() {}
 
 func (x *DeviceHealth) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[5]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -461,7 +525,7 @@ func (x *DeviceHealth) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeviceHealth.ProtoReflect.Descriptor instead.
 func (*DeviceHealth) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{5}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *DeviceHealth) GetDeviceId() string {
@@ -500,7 +564,7 @@ type CommandResult struct {
 
 func (x *CommandResult) Reset() {
 	*x = CommandResult{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[6]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -512,7 +576,7 @@ func (x *CommandResult) String() string {
 func (*CommandResult) ProtoMessage() {}
 
 func (x *CommandResult) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[6]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -525,7 +589,7 @@ func (x *CommandResult) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CommandResult.ProtoReflect.Descriptor instead.
 func (*CommandResult) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{6}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{7}
 }
 
 func (x *CommandResult) GetCommandId() string {
@@ -567,7 +631,7 @@ type ConsoleOutput struct {
 
 func (x *ConsoleOutput) Reset() {
 	*x = ConsoleOutput{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[7]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -579,7 +643,7 @@ func (x *ConsoleOutput) String() string {
 func (*ConsoleOutput) ProtoMessage() {}
 
 func (x *ConsoleOutput) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[7]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -592,7 +656,7 @@ func (x *ConsoleOutput) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleOutput.ProtoReflect.Descriptor instead.
 func (*ConsoleOutput) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{7}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{8}
 }
 
 func (x *ConsoleOutput) GetDeviceId() string {
@@ -632,7 +696,7 @@ type Command struct {
 
 func (x *Command) Reset() {
 	*x = Command{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[8]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -644,7 +708,7 @@ func (x *Command) String() string {
 func (*Command) ProtoMessage() {}
 
 func (x *Command) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[8]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -657,7 +721,7 @@ func (x *Command) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Command.ProtoReflect.Descriptor instead.
 func (*Command) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{8}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{9}
 }
 
 func (x *Command) GetCommandId() string {
@@ -812,7 +876,7 @@ type Recover struct {
 
 func (x *Recover) Reset() {
 	*x = Recover{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -824,7 +888,7 @@ func (x *Recover) String() string {
 func (*Recover) ProtoMessage() {}
 
 func (x *Recover) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[9]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -837,7 +901,7 @@ func (x *Recover) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Recover.ProtoReflect.Descriptor instead.
 func (*Recover) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{9}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{10}
 }
 
 func (x *Recover) GetReflash() bool {
@@ -855,7 +919,7 @@ type Reboot struct {
 
 func (x *Reboot) Reset() {
 	*x = Reboot{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -867,7 +931,7 @@ func (x *Reboot) String() string {
 func (*Reboot) ProtoMessage() {}
 
 func (x *Reboot) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[10]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -880,7 +944,7 @@ func (x *Reboot) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Reboot.ProtoReflect.Descriptor instead.
 func (*Reboot) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{10}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{11}
 }
 
 type PowerCycle struct {
@@ -891,7 +955,7 @@ type PowerCycle struct {
 
 func (x *PowerCycle) Reset() {
 	*x = PowerCycle{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -903,7 +967,7 @@ func (x *PowerCycle) String() string {
 func (*PowerCycle) ProtoMessage() {}
 
 func (x *PowerCycle) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[11]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -916,7 +980,7 @@ func (x *PowerCycle) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use PowerCycle.ProtoReflect.Descriptor instead.
 func (*PowerCycle) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{11}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{12}
 }
 
 type Flash struct {
@@ -933,7 +997,7 @@ type Flash struct {
 
 func (x *Flash) Reset() {
 	*x = Flash{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -945,7 +1009,7 @@ func (x *Flash) String() string {
 func (*Flash) ProtoMessage() {}
 
 func (x *Flash) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[12]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -958,7 +1022,7 @@ func (x *Flash) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Flash.ProtoReflect.Descriptor instead.
 func (*Flash) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{12}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Flash) GetImage() []byte {
@@ -976,7 +1040,7 @@ type ConsoleOpen struct {
 
 func (x *ConsoleOpen) Reset() {
 	*x = ConsoleOpen{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -988,7 +1052,7 @@ func (x *ConsoleOpen) String() string {
 func (*ConsoleOpen) ProtoMessage() {}
 
 func (x *ConsoleOpen) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[13]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1001,7 +1065,7 @@ func (x *ConsoleOpen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleOpen.ProtoReflect.Descriptor instead.
 func (*ConsoleOpen) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{13}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{14}
 }
 
 // ConsoleData carries bytes to write to the device's console.
@@ -1014,7 +1078,7 @@ type ConsoleData struct {
 
 func (x *ConsoleData) Reset() {
 	*x = ConsoleData{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1026,7 +1090,7 @@ func (x *ConsoleData) String() string {
 func (*ConsoleData) ProtoMessage() {}
 
 func (x *ConsoleData) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[14]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1039,7 +1103,7 @@ func (x *ConsoleData) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleData.ProtoReflect.Descriptor instead.
 func (*ConsoleData) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{14}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *ConsoleData) GetData() []byte {
@@ -1057,7 +1121,7 @@ type ConsoleClose struct {
 
 func (x *ConsoleClose) Reset() {
 	*x = ConsoleClose{}
-	mi := &file_fleetd_v1_agent_proto_msgTypes[15]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1069,7 +1133,7 @@ func (x *ConsoleClose) String() string {
 func (*ConsoleClose) ProtoMessage() {}
 
 func (x *ConsoleClose) ProtoReflect() protoreflect.Message {
-	mi := &file_fleetd_v1_agent_proto_msgTypes[15]
+	mi := &file_fleetd_v1_agent_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1082,7 +1146,7 @@ func (x *ConsoleClose) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConsoleClose.ProtoReflect.Descriptor instead.
 func (*ConsoleClose) Descriptor() ([]byte, []int) {
-	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{15}
+	return file_fleetd_v1_agent_proto_rawDescGZIP(), []int{16}
 }
 
 var File_fleetd_v1_agent_proto protoreflect.FileDescriptor
@@ -1095,10 +1159,15 @@ const file_fleetd_v1_agent_proto_rawDesc = "" +
 	"\theartbeat\x18\x02 \x01(\v2\x14.fleetd.v1.HeartbeatH\x00R\theartbeat\x12A\n" +
 	"\x0ecommand_result\x18\x03 \x01(\v2\x18.fleetd.v1.CommandResultH\x00R\rcommandResult\x12A\n" +
 	"\x0econsole_output\x18\x04 \x01(\v2\x18.fleetd.v1.ConsoleOutputH\x00R\rconsoleOutputB\x05\n" +
-	"\x03msg\"H\n" +
+	"\x03msg\"\x82\x01\n" +
 	"\x0fConnectResponse\x12.\n" +
-	"\acommand\x18\x01 \x01(\v2\x12.fleetd.v1.CommandH\x00R\acommandB\x05\n" +
-	"\x03msg\"\xaa\x01\n" +
+	"\acommand\x18\x01 \x01(\v2\x12.fleetd.v1.CommandH\x00R\acommand\x128\n" +
+	"\vlease_state\x18\x02 \x01(\v2\x15.fleetd.v1.LeaseStateH\x00R\n" +
+	"leaseStateB\x05\n" +
+	"\x03msg\"8\n" +
+	"\n" +
+	"LeaseState\x12*\n" +
+	"\x11leased_device_ids\x18\x01 \x03(\tR\x0fleasedDeviceIds\"\xaa\x01\n" +
 	"\vAgentDevice\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x14\n" +
 	"\x05model\x18\x02 \x01(\tR\x05model\x12:\n" +
@@ -1173,51 +1242,53 @@ func file_fleetd_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_fleetd_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_fleetd_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 17)
+var file_fleetd_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_fleetd_v1_agent_proto_goTypes = []any{
 	(CommandStatus)(0),      // 0: fleetd.v1.CommandStatus
 	(*ConnectRequest)(nil),  // 1: fleetd.v1.ConnectRequest
 	(*ConnectResponse)(nil), // 2: fleetd.v1.ConnectResponse
-	(*AgentDevice)(nil),     // 3: fleetd.v1.AgentDevice
-	(*Hello)(nil),           // 4: fleetd.v1.Hello
-	(*Heartbeat)(nil),       // 5: fleetd.v1.Heartbeat
-	(*DeviceHealth)(nil),    // 6: fleetd.v1.DeviceHealth
-	(*CommandResult)(nil),   // 7: fleetd.v1.CommandResult
-	(*ConsoleOutput)(nil),   // 8: fleetd.v1.ConsoleOutput
-	(*Command)(nil),         // 9: fleetd.v1.Command
-	(*Recover)(nil),         // 10: fleetd.v1.Recover
-	(*Reboot)(nil),          // 11: fleetd.v1.Reboot
-	(*PowerCycle)(nil),      // 12: fleetd.v1.PowerCycle
-	(*Flash)(nil),           // 13: fleetd.v1.Flash
-	(*ConsoleOpen)(nil),     // 14: fleetd.v1.ConsoleOpen
-	(*ConsoleData)(nil),     // 15: fleetd.v1.ConsoleData
-	(*ConsoleClose)(nil),    // 16: fleetd.v1.ConsoleClose
-	nil,                     // 17: fleetd.v1.AgentDevice.LabelsEntry
+	(*LeaseState)(nil),      // 3: fleetd.v1.LeaseState
+	(*AgentDevice)(nil),     // 4: fleetd.v1.AgentDevice
+	(*Hello)(nil),           // 5: fleetd.v1.Hello
+	(*Heartbeat)(nil),       // 6: fleetd.v1.Heartbeat
+	(*DeviceHealth)(nil),    // 7: fleetd.v1.DeviceHealth
+	(*CommandResult)(nil),   // 8: fleetd.v1.CommandResult
+	(*ConsoleOutput)(nil),   // 9: fleetd.v1.ConsoleOutput
+	(*Command)(nil),         // 10: fleetd.v1.Command
+	(*Recover)(nil),         // 11: fleetd.v1.Recover
+	(*Reboot)(nil),          // 12: fleetd.v1.Reboot
+	(*PowerCycle)(nil),      // 13: fleetd.v1.PowerCycle
+	(*Flash)(nil),           // 14: fleetd.v1.Flash
+	(*ConsoleOpen)(nil),     // 15: fleetd.v1.ConsoleOpen
+	(*ConsoleData)(nil),     // 16: fleetd.v1.ConsoleData
+	(*ConsoleClose)(nil),    // 17: fleetd.v1.ConsoleClose
+	nil,                     // 18: fleetd.v1.AgentDevice.LabelsEntry
 }
 var file_fleetd_v1_agent_proto_depIdxs = []int32{
-	4,  // 0: fleetd.v1.ConnectRequest.hello:type_name -> fleetd.v1.Hello
-	5,  // 1: fleetd.v1.ConnectRequest.heartbeat:type_name -> fleetd.v1.Heartbeat
-	7,  // 2: fleetd.v1.ConnectRequest.command_result:type_name -> fleetd.v1.CommandResult
-	8,  // 3: fleetd.v1.ConnectRequest.console_output:type_name -> fleetd.v1.ConsoleOutput
-	9,  // 4: fleetd.v1.ConnectResponse.command:type_name -> fleetd.v1.Command
-	17, // 5: fleetd.v1.AgentDevice.labels:type_name -> fleetd.v1.AgentDevice.LabelsEntry
-	3,  // 6: fleetd.v1.Hello.devices:type_name -> fleetd.v1.AgentDevice
-	6,  // 7: fleetd.v1.Heartbeat.health:type_name -> fleetd.v1.DeviceHealth
-	0,  // 8: fleetd.v1.CommandResult.status:type_name -> fleetd.v1.CommandStatus
-	11, // 9: fleetd.v1.Command.reboot:type_name -> fleetd.v1.Reboot
-	12, // 10: fleetd.v1.Command.power_cycle:type_name -> fleetd.v1.PowerCycle
-	13, // 11: fleetd.v1.Command.flash:type_name -> fleetd.v1.Flash
-	14, // 12: fleetd.v1.Command.console_open:type_name -> fleetd.v1.ConsoleOpen
-	15, // 13: fleetd.v1.Command.console_data:type_name -> fleetd.v1.ConsoleData
-	16, // 14: fleetd.v1.Command.console_close:type_name -> fleetd.v1.ConsoleClose
-	10, // 15: fleetd.v1.Command.recover:type_name -> fleetd.v1.Recover
-	1,  // 16: fleetd.v1.AgentService.Connect:input_type -> fleetd.v1.ConnectRequest
-	2,  // 17: fleetd.v1.AgentService.Connect:output_type -> fleetd.v1.ConnectResponse
-	17, // [17:18] is the sub-list for method output_type
-	16, // [16:17] is the sub-list for method input_type
-	16, // [16:16] is the sub-list for extension type_name
-	16, // [16:16] is the sub-list for extension extendee
-	0,  // [0:16] is the sub-list for field type_name
+	5,  // 0: fleetd.v1.ConnectRequest.hello:type_name -> fleetd.v1.Hello
+	6,  // 1: fleetd.v1.ConnectRequest.heartbeat:type_name -> fleetd.v1.Heartbeat
+	8,  // 2: fleetd.v1.ConnectRequest.command_result:type_name -> fleetd.v1.CommandResult
+	9,  // 3: fleetd.v1.ConnectRequest.console_output:type_name -> fleetd.v1.ConsoleOutput
+	10, // 4: fleetd.v1.ConnectResponse.command:type_name -> fleetd.v1.Command
+	3,  // 5: fleetd.v1.ConnectResponse.lease_state:type_name -> fleetd.v1.LeaseState
+	18, // 6: fleetd.v1.AgentDevice.labels:type_name -> fleetd.v1.AgentDevice.LabelsEntry
+	4,  // 7: fleetd.v1.Hello.devices:type_name -> fleetd.v1.AgentDevice
+	7,  // 8: fleetd.v1.Heartbeat.health:type_name -> fleetd.v1.DeviceHealth
+	0,  // 9: fleetd.v1.CommandResult.status:type_name -> fleetd.v1.CommandStatus
+	12, // 10: fleetd.v1.Command.reboot:type_name -> fleetd.v1.Reboot
+	13, // 11: fleetd.v1.Command.power_cycle:type_name -> fleetd.v1.PowerCycle
+	14, // 12: fleetd.v1.Command.flash:type_name -> fleetd.v1.Flash
+	15, // 13: fleetd.v1.Command.console_open:type_name -> fleetd.v1.ConsoleOpen
+	16, // 14: fleetd.v1.Command.console_data:type_name -> fleetd.v1.ConsoleData
+	17, // 15: fleetd.v1.Command.console_close:type_name -> fleetd.v1.ConsoleClose
+	11, // 16: fleetd.v1.Command.recover:type_name -> fleetd.v1.Recover
+	1,  // 17: fleetd.v1.AgentService.Connect:input_type -> fleetd.v1.ConnectRequest
+	2,  // 18: fleetd.v1.AgentService.Connect:output_type -> fleetd.v1.ConnectResponse
+	18, // [18:19] is the sub-list for method output_type
+	17, // [17:18] is the sub-list for method input_type
+	17, // [17:17] is the sub-list for extension type_name
+	17, // [17:17] is the sub-list for extension extendee
+	0,  // [0:17] is the sub-list for field type_name
 }
 
 func init() { file_fleetd_v1_agent_proto_init() }
@@ -1233,8 +1304,9 @@ func file_fleetd_v1_agent_proto_init() {
 	}
 	file_fleetd_v1_agent_proto_msgTypes[1].OneofWrappers = []any{
 		(*ConnectResponse_Command)(nil),
+		(*ConnectResponse_LeaseState)(nil),
 	}
-	file_fleetd_v1_agent_proto_msgTypes[8].OneofWrappers = []any{
+	file_fleetd_v1_agent_proto_msgTypes[9].OneofWrappers = []any{
 		(*Command_Reboot)(nil),
 		(*Command_PowerCycle)(nil),
 		(*Command_Flash)(nil),
@@ -1249,7 +1321,7 @@ func file_fleetd_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_fleetd_v1_agent_proto_rawDesc), len(file_fleetd_v1_agent_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   17,
+			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -228,3 +228,16 @@ func Move(ctx context.Context, pool *pgxpool.Pool, id string, from, to fleet.Sta
 	})
 	return d, err
 }
+
+// LeasedDeviceIDs returns the IDs of host's devices that are currently LEASED.
+func LeasedDeviceIDs(ctx context.Context, db DBTX, hostID string) ([]string, error) {
+	rows, err := db.Query(ctx, `SELECT id FROM devices WHERE host_id = $1 AND state = 'LEASED' ORDER BY id`, hostID)
+	if err != nil {
+		return nil, fmt.Errorf("leased devices of %s: %w", hostID, err)
+	}
+	ids, err := pgx.CollectRows(rows, pgx.RowTo[string])
+	if err != nil {
+		return nil, fmt.Errorf("leased devices of %s: %w", hostID, err)
+	}
+	return ids, nil
+}

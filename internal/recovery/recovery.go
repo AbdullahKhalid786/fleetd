@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/driver"
 )
@@ -22,8 +23,20 @@ var ErrQuarantine = errors.New("all recovery steps failed")
 // or "" if it was already healthy. If every step fails it returns an error
 // wrapping ErrQuarantine. If ctx is cancelled, or the device is unknown to
 // the driver, it returns that error instead, never ErrQuarantine.
+//
+// If d implements driver.TimeoutProvider, every probe and step runs under its own timeout, so one
+// hung step (a reboot that never finishes, an esptool that stalls) fails on its own and the ladder
+// escalates, instead of the hang eating the whole command deadline.
 func Recover(ctx context.Context, d driver.Driver, id string, golden []byte) (step string, err error) {
-	err = d.Probe(ctx, id)
+	var t driver.StepTimeouts
+	if tp, ok := d.(driver.TimeoutProvider); ok {
+		t = tp.StepTimeouts()
+	}
+	probe := func() error {
+		return withTimeout(ctx, t.Probe, func(c context.Context) error { return d.Probe(c, id) })
+	}
+
+	err = probe()
 	if err == nil {
 		return "", nil
 	}
@@ -33,15 +46,14 @@ func Recover(ctx context.Context, d driver.Driver, id string, golden []byte) (st
 		return "", fmt.Errorf("recover %s: %w", id, err)
 	}
 
-	// TODO(Phase 4/5): add a per-step timeout column so a hung step cannot
-	// consume the caller's whole deadline (docs/spec.md section 9).
 	steps := []struct {
-		name string
-		run  func(ctx context.Context, id string) error
+		name    string
+		timeout time.Duration
+		run     func(ctx context.Context, id string) error
 	}{
-		{"reboot", d.Reboot},
-		{"powercycle", d.PowerCycle},
-		{"reflash", func(ctx context.Context, id string) error {
+		{"reboot", t.Reboot, d.Reboot},
+		{"powercycle", t.PowerCycle, d.PowerCycle},
+		{"reflash", t.Flash, func(ctx context.Context, id string) error {
 			return d.Flash(ctx, id, golden)
 		}},
 	}
@@ -52,15 +64,29 @@ func Recover(ctx context.Context, d driver.Driver, id string, golden []byte) (st
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("recover %s: before %s: %w", id, s.name, err)
 		}
-		if err := s.run(ctx, id); err != nil {
-			continue // this step failed; escalate to the next one
+		err := withTimeout(ctx, s.timeout, func(c context.Context) error { return s.run(c, id) })
+		if errors.Is(err, driver.ErrNotSupported) {
+			continue // e.g. the Pi can't reflash: skip straight on (and so to quarantine)
+		}
+		if err != nil {
+			continue // this step failed or timed out; escalate to the next one
 		}
 		// Any probe error here, including ErrUnknownDevice, just means "not
 		// healthy yet". A device can briefly vanish while USB re-enumerates
 		// after a power-cycle or reflash, so we keep escalating.
-		if err := d.Probe(ctx, id); err == nil {
+		if err := probe(); err == nil {
 			return s.name, nil
 		}
 	}
 	return "", fmt.Errorf("recover %s: %w", id, ErrQuarantine)
+}
+
+// withTimeout runs f under a child context limited to timeout (0 = only ctx's own deadline).
+func withTimeout(ctx context.Context, timeout time.Duration, f func(context.Context) error) error {
+	if timeout <= 0 {
+		return f(ctx)
+	}
+	c, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return f(c)
 }

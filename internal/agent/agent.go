@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math/rand/v2"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"google.golang.org/grpc"
@@ -28,6 +29,13 @@ type device struct {
 	// mu serialises hardware access: one command at a time per device, and
 	// heartbeat probes skip a device while a command holds it.
 	mu sync.Mutex
+	// dirty: user firmware (a non-empty image) was flashed since the last golden flash, so the
+	// next recovery goes straight to reflash. Guarded by mu. Lost on agent restart; then the ladder
+	// still reaches reflash, because user firmware does not answer PING.
+	dirty bool
+	// leased mirrors fleetd's LeaseState: a leased device is never PINGed. atomic.Bool because the
+	// stream's receive loop writes it while heartbeats read it (C++: std::atomic<bool>).
+	leased atomic.Bool
 }
 
 // Agent is a running fleet-agent.
@@ -159,6 +167,9 @@ func (a *Agent) runSession(ctx context.Context) error {
 		if err != nil {
 			return fmt.Errorf("receive: %w", err)
 		}
+		if ls := msg.GetLeaseState(); ls != nil {
+			a.applyLeaseState(ls.GetLeasedDeviceIds())
+		}
 		if cmd := msg.GetCommand(); cmd != nil {
 			// Commands run on the agent's lifetime ctx, not this stream's:
 			// a network blip must not abort a recovery halfway. The result
@@ -220,6 +231,29 @@ func (a *Agent) heartbeatLoop(ctx context.Context, sess *session) {
 	}
 }
 
+// applyLeaseState marks exactly the listed devices as leased (the message is the full set).
+func (a *Agent) applyLeaseState(ids []string) {
+	leased := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		leased[id] = true
+	}
+	for id, d := range a.devices {
+		d.leased.Store(leased[id])
+	}
+}
+
+// health checks one device: a full probe normally, but for a leased device only a presence check
+// (or nothing, if the driver can't check presence), so user firmware never sees a PING.
+func (a *Agent) health(ctx context.Context, id string, d *device) error {
+	if d.leased.Load() {
+		if pc, ok := d.drv.(driver.PresenceChecker); ok {
+			return pc.Present(ctx, id)
+		}
+		return nil
+	}
+	return d.drv.Probe(ctx, id)
+}
+
 // probeAll probes each idle device. A device busy with a command is left
 // out of this round rather than probed mid-operation (a probe during a
 // reflash would fail and look like a fault).
@@ -231,7 +265,7 @@ func (a *Agent) probeAll(ctx context.Context) []*fleetdv1.DeviceHealth {
 			continue
 		}
 		pctx, cancel := context.WithTimeout(ctx, a.cfg.ProbeTimeout)
-		err := d.drv.Probe(pctx, id)
+		err := a.health(pctx, id, d)
 		cancel()
 		d.mu.Unlock()
 		if ctx.Err() != nil {
@@ -298,7 +332,14 @@ func (a *Agent) execute(ctx context.Context, cmd *fleetdv1.Command) *fleetdv1.Co
 	case *fleetdv1.Command_PowerCycle:
 		err = d.drv.PowerCycle(ctx, id)
 	case *fleetdv1.Command_Flash:
-		err = d.drv.Flash(ctx, id, action.Flash.GetImage())
+		img := action.Flash.GetImage()
+		if len(img) > 0 {
+			d.dirty = true // set before flashing: a half-written user image is dirty too
+		}
+		err = d.drv.Flash(ctx, id, img)
+		if err == nil && len(img) == 0 {
+			d.dirty = false
+		}
 	default: // console relay arrives in Phase 7
 		res.Status = fleetdv1.CommandStatus_COMMAND_STATUS_NOT_SUPPORTED
 		res.Error = fmt.Sprintf("action %T not supported yet", action)
@@ -324,12 +365,32 @@ func (a *Agent) execute(ctx context.Context, cmd *fleetdv1.Command) *fleetdv1.Co
 
 // recover runs the ladder, optionally reflashing the local golden image
 // first. golden is nil: the driver uses its locally stored image.
+//
+// A Recover means the device is no longer leased (fleetd only recovers RECOVERING devices), so the
+// leased flag is cleared. If fleetd asked for a reflash (Release mark_dirty) or the agent saw user
+// firmware flashed during the lease (dirty), it reflashes first: rebooting user firmware can't
+// restore golden, so trying reboot and power-cycle first would only waste time.
 func (a *Agent) recover(ctx context.Context, d *device, reflash bool) (string, error) {
 	id := d.cfg.ID
-	if reflash {
-		if err := d.drv.Flash(ctx, id, nil); err != nil {
+	d.leased.Store(false)
+	preflashed := false
+	if reflash || d.dirty {
+		var t driver.StepTimeouts
+		if tp, ok := d.drv.(driver.TimeoutProvider); ok {
+			t = tp.StepTimeouts()
+		}
+		fctx, cancel := ctx, context.CancelFunc(func() {})
+		if t.Flash > 0 {
+			fctx, cancel = context.WithTimeout(ctx, t.Flash)
+		}
+		err := d.drv.Flash(fctx, id, nil)
+		cancel()
+		if err != nil {
 			// Not fatal: the ladder below still tries everything.
 			a.log.Warn("pre-recovery reflash failed", "device", id, "err", err)
+		} else {
+			d.dirty = false
+			preflashed = true
 		}
 	}
 	step, err := recovery.Recover(ctx, d.drv, id, nil)
@@ -338,6 +399,9 @@ func (a *Agent) recover(ctx context.Context, d *device, reflash bool) (string, e
 	}
 	if step == "" {
 		step = "none"
+		if preflashed {
+			step = "reflash" // healthy because of the up-front golden flash
+		}
 	}
 	return step, nil
 }

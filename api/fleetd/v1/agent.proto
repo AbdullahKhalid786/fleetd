@@ -27,7 +27,16 @@ message ConnectRequest {
 message ConnectResponse {
   oneof msg {
     Command command = 1;
+    LeaseState lease_state = 2;
   }
+}
+
+// LeaseState tells the agent which of its devices are currently LEASED. fleetd sends it after
+// Hello and after every Heartbeat: always the full set (level-triggered), never a delta. The agent
+// never sends PING-style probes to a leased device, which may be running user firmware; it only
+// checks that the device is still present.
+message LeaseState {
+  repeated string leased_device_ids = 1;
 }
 
 // AgentDevice is a device as the agent sees it. State and fencing are
