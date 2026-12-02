@@ -1,0 +1,26 @@
+# Fleetd agent host: let the `dialout` group drive the UUGear MEGA4 hub without root.
+# Install: sudo cp deploy/udev/52-uhubctl.rules /etc/udev/rules.d/ && sudo udevadm control --reload \
+#          && sudo udevadm trigger --action=add --subsystem-match=usb --subsystem-match=block
+# (--action=add matters: trigger's default is "change", and rule 2 runs on add only.)
+# Scope: only the MEGA4 (VIA Labs VL817, 2109:2817 USB2 side / 2109:0817 USB3 side), the devices plugged
+# into it, and a Raspberry Pi in USB-boot mode (Broadcom 0a5c). Nothing else on the host is affected.
+
+# 1. uhubctl (per the uhubctl README): read/write access to the hub's device node (enough on this
+#    host: uhubctl then switches power with a USB control request), plus the per-port `disable` files
+#    that uhubctl prefers on Linux >= 6.0. Those live under the hub's *interface* (3-4:1.0, driver
+#    "hub"), not under the hub device itself.
+SUBSYSTEM=="usb", DRIVER=="usb", ATTR{idVendor}=="2109", ATTR{idProduct}=="2817|0817", MODE="0664", GROUP="dialout"
+SUBSYSTEM=="usb", DRIVER=="hub", ATTRS{idVendor}=="2109", ATTRS{idProduct}=="2817|0817", \
+  RUN+="/bin/sh -c \"chown -f root:dialout $sys$devpath/*port*/disable || true\"", \
+  RUN+="/bin/sh -c \"chmod -f 660 $sys$devpath/*port*/disable || true\""
+
+# 2. fleet-inject usb-drop: write access to `authorized` of devices plugged into the MEGA4 (not the hub
+#    itself), so a device can be dropped from the bus without sudo. A power-cycle re-authorizes it.
+ACTION=="add", SUBSYSTEM=="usb", ENV{DEVTYPE}=="usb_device", ATTR{idVendor}!="2109", \
+  ATTRS{idVendor}=="2109", ATTRS{idProduct}=="2817|0817", \
+  RUN+="/bin/sh -c \"chown -f root:dialout $sys$devpath/authorized; chmod -f 664 $sys$devpath/authorized\""
+
+# 3. Pi Zero W reflash via rpiboot: the BCM2835 boot ROM device, and the SD card it then exposes as a
+#    USB mass-storage disk (block devices whose USB parent is Broadcom-vendor only).
+SUBSYSTEM=="usb", ATTR{idVendor}=="0a5c", ATTR{idProduct}=="2763|2764", MODE="0660", GROUP="dialout"
+SUBSYSTEM=="block", ATTRS{idVendor}=="0a5c", MODE="0660", GROUP="dialout"

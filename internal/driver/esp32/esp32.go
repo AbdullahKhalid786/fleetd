@@ -235,6 +235,10 @@ func (d *Driver) PowerCycle(ctx context.Context, id string) error {
 	if err := d.cfg.Hub.Cycle(ctx, dev.HubLocation, dev.HubPort, t.PowerOff); err != nil {
 		return fmt.Errorf("powercycle %s: %w", id, err)
 	}
+	// With uhubctl's libusb fallback the kernel only notices the disconnect when power comes back,
+	// so the old by-id link can still exist for a moment after uhubctl returns. Wait (briefly) for
+	// it to go before waiting for the new one; if it is already gone this returns at once.
+	_ = hub.WaitPath(ctx, dev.ByIDPath, false, 2*time.Second)
 	if err := hub.WaitPath(ctx, dev.ByIDPath, true, t.Enumerate); err != nil {
 		return fmt.Errorf("powercycle %s: %w: %w", id, driver.ErrNoResponse, err)
 	}
