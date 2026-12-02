@@ -20,11 +20,10 @@ the agent laptop. Read this section first.
   - `cmd/fleetctl`: still a stub (Phase 7).
 - All commits go to `dev` (one long-lived branch, not one per phase). Commit and push only when asked.
 
-### Files NOT in git: copy these to the laptop by hand
-- **`CLAUDE.md`** and **`docs/spec.md`** are in `.gitignore`, so a fresh clone has neither. Without
-  them, a new session doesn't know the working rules or the scope cuts. Copy both from the main PC.
-  - On 2026-12-02 `docs/spec.md` was updated with hardware facts. These edits exist only in the main
-    PC's copy:
+### Files that used to be local only
+- **`CLAUDE.md`** (the working rules) and **`docs/spec.md`** (the design; its "Scope cuts" override
+  everything) used to be gitignored. They are **tracked from 2026-12-02**, so a fresh clone has them.
+  - The 2026-12-02 hardware edits to `docs/spec.md` are included:
     - Pi Zero W (32-bit Trixie);
     - MEGA4 hub location `3-4`;
     - the Pi gadget by-id path;
