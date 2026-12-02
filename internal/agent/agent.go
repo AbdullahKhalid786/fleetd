@@ -8,6 +8,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"math/rand/v2"
 	"sync"
@@ -50,6 +51,9 @@ type Agent struct {
 	session *session // current stream, nil while disconnected
 
 	commands sync.WaitGroup // running commands; Run waits for them
+
+	consoleMu sync.Mutex
+	consoles  map[string]io.ReadWriteCloser // open console per device
 }
 
 // New builds an agent: one driver instance per driver type, and the
@@ -137,7 +141,9 @@ func (s *session) send(msg *fleetdv1.ConnectRequest) error {
 
 // runSession runs one stream until it breaks or ctx is done.
 func (a *Agent) runSession(ctx context.Context) error {
-	conn, err := grpc.NewClient(a.cfg.FleetdAddress, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	conn, err := grpc.NewClient(a.cfg.FleetdAddress, grpc.WithTransportCredentials(insecure.NewCredentials()),
+		// Flash commands carry user firmware up to 16 MiB (an ESP32 merged image is 4 MiB).
+		grpc.WithDefaultCallOptions(grpc.MaxCallRecvMsgSize(17<<20)))
 	if err != nil {
 		return fmt.Errorf("dial fleetd: %w", err)
 	}
@@ -340,7 +346,13 @@ func (a *Agent) execute(ctx context.Context, cmd *fleetdv1.Command) *fleetdv1.Co
 		if err == nil && len(img) == 0 {
 			d.dirty = false
 		}
-	default: // console relay arrives in Phase 7
+	case *fleetdv1.Command_ConsoleOpen:
+		err = a.consoleOpen(id, d)
+	case *fleetdv1.Command_ConsoleData:
+		err = a.consoleWrite(id, action.ConsoleData.GetData())
+	case *fleetdv1.Command_ConsoleClose:
+		err = a.consoleClose(id)
+	default:
 		res.Status = fleetdv1.CommandStatus_COMMAND_STATUS_NOT_SUPPORTED
 		res.Error = fmt.Sprintf("action %T not supported yet", action)
 		return res
@@ -355,6 +367,9 @@ func (a *Agent) execute(ctx context.Context, cmd *fleetdv1.Command) *fleetdv1.Co
 		return nil
 	case errors.Is(err, driver.ErrUnknownDevice):
 		res.Status = fleetdv1.CommandStatus_COMMAND_STATUS_UNKNOWN_DEVICE
+		res.Error = err.Error()
+	case errors.Is(err, driver.ErrNotSupported):
+		res.Status = fleetdv1.CommandStatus_COMMAND_STATUS_NOT_SUPPORTED
 		res.Error = err.Error()
 	default:
 		res.Status = fleetdv1.CommandStatus_COMMAND_STATUS_FAILED
@@ -404,4 +419,59 @@ func (a *Agent) recover(ctx context.Context, d *device, reflash bool) (string, e
 		}
 	}
 	return step, nil
+}
+
+// consoleOpen opens the device's console and pumps its output to fleetd as ConsoleOutput messages
+// until it is closed. It uses the agent's lifetime, not the command's timeout.
+func (a *Agent) consoleOpen(id string, d *device) error {
+	a.consoleMu.Lock()
+	defer a.consoleMu.Unlock()
+	if a.consoles == nil {
+		a.consoles = map[string]io.ReadWriteCloser{}
+	}
+	if a.consoles[id] != nil {
+		return fmt.Errorf("console %s already open", id)
+	}
+	c, err := d.drv.Console(context.Background(), id)
+	if err != nil {
+		return err
+	}
+	a.consoles[id] = c
+	go func() {
+		buf := make([]byte, 1024)
+		for {
+			n, err := c.Read(buf)
+			if n > 0 {
+				msg := &fleetdv1.ConnectRequest{Msg: &fleetdv1.ConnectRequest_ConsoleOutput{
+					ConsoleOutput: &fleetdv1.ConsoleOutput{DeviceId: id, Data: append([]byte(nil), buf[:n]...)}}}
+				_ = a.sendCurrent(msg) // dropped while disconnected: a console is best-effort
+			}
+			if err != nil {
+				return // closed (consoleClose) or the device vanished
+			}
+		}
+	}()
+	return nil
+}
+
+func (a *Agent) consoleWrite(id string, data []byte) error {
+	a.consoleMu.Lock()
+	c := a.consoles[id]
+	a.consoleMu.Unlock()
+	if c == nil {
+		return fmt.Errorf("console %s not open", id)
+	}
+	_, err := c.Write(data)
+	return err
+}
+
+func (a *Agent) consoleClose(id string) error {
+	a.consoleMu.Lock()
+	c := a.consoles[id]
+	delete(a.consoles, id)
+	a.consoleMu.Unlock()
+	if c == nil {
+		return nil
+	}
+	return c.Close()
 }

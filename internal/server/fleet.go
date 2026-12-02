@@ -26,6 +26,8 @@ type FleetServer struct {
 	log   *slog.Logger
 	// Metrics may be nil (metrics off); its methods are nil-safe.
 	Metrics *telemetry.Metrics
+	// Agents relays Flash and Console to agents; nil means those RPCs are unavailable.
+	Agents *AgentServer
 }
 
 // NewFleetServer returns a FleetServer.

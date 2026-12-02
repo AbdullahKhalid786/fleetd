@@ -19,7 +19,9 @@ import (
 	"time"
 
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/durationpb"
 
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
@@ -100,7 +102,7 @@ func startFleetd(t *testing.T) *env {
 	t.Cleanup(func() { conn.Close() })
 	return &env{t: t, cp: cp, addr: lis.Addr().String(), client: fleetdv1.NewFleetServiceClient(conn),
 		metricsURL: "http://" + mlis.Addr().String() + "/metrics",
-		stateFile: filepath.Join(t.TempDir(), "fencing.json")}
+		stateFile:  filepath.Join(t.TempDir(), "fencing.json")}
 }
 
 // runningAgent is an in-process fleet-agent that can be killed.
@@ -388,5 +390,48 @@ func TestMetricsScrape(t *testing.T) {
 	}
 	if t.Failed() {
 		t.Logf("scrape:\n%s", text)
+	}
+}
+
+// TestFlashRPC: empty image rejected, a valid flash is relayed to the agent and marks the device
+// for reflash, and a flash with the wrong token is refused.
+func TestFlashRPC(t *testing.T) {
+	e := startFleetd(t)
+	a := e.startAgent()
+	e.waitState(fleet.Available, deviceIDs...)
+	ctx := context.Background()
+	res, err := e.client.Reserve(ctx, &fleetdv1.ReserveRequest{Owner: "flash", Ttl: durationpb.New(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	l := res.GetLease()
+	flash := func(token int64, img []byte) error {
+		s, err := e.client.Flash(ctx, &fleetdv1.FlashRequest{LeaseId: l.GetLeaseId(), FencingToken: token, Image: img})
+		if err != nil {
+			return err
+		}
+		for {
+			if _, err := s.Recv(); err != nil {
+				if err == io.EOF {
+					return nil
+				}
+				return err
+			}
+		}
+	}
+	if err := flash(l.GetFencingToken(), nil); status.Code(err) != codes.InvalidArgument {
+		t.Errorf("empty image: %v, want InvalidArgument", err)
+	}
+	if err := flash(l.GetFencingToken()-1, []byte("fw")); status.Code(err) != codes.FailedPrecondition {
+		t.Errorf("wrong token: %v, want FailedPrecondition", err)
+	}
+	if err := flash(l.GetFencingToken(), []byte("fw")); err != nil {
+		t.Fatalf("flash: %v", err)
+	}
+	if !slices.Contains(a.fake(l.GetDeviceId()).Calls(), "flash "+l.GetDeviceId()) {
+		t.Error("flash not relayed to the agent")
+	}
+	if !e.device(l.GetDeviceId()).NeedsReflash {
+		t.Error("device not marked needs_reflash after a user flash")
 	}
 }

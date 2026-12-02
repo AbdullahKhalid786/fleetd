@@ -126,14 +126,14 @@ func TestErrorCodes(t *testing.T) {
 			_, err := c.Release(ctx, &fleetdv1.ReleaseRequest{LeaseId: "00000000-0000-0000-0000-000000000000", FencingToken: 1})
 			return err
 		}, codes.NotFound},
-		{"flash not implemented", func() error {
-			stream, err := c.Flash(ctx, &fleetdv1.FlashRequest{})
+		{"flash with empty image", func() error {
+			stream, err := c.Flash(ctx, &fleetdv1.FlashRequest{LeaseId: lease.GetLeaseId(), FencingToken: lease.GetFencingToken()})
 			if err != nil {
 				return err
 			}
 			_, err = stream.Recv()
 			return err
-		}, codes.Unimplemented},
+		}, codes.InvalidArgument},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {

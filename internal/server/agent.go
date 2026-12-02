@@ -44,6 +44,9 @@ type AgentServer struct {
 	shutdownOnce sync.Once
 	shutdown     chan struct{}
 
+	consoleMu sync.Mutex
+	consoles  map[string]chan []byte // device ID -> the one client Console reading its output
+
 	mu    sync.Mutex
 	hosts map[string]*hostState
 }
@@ -205,6 +208,7 @@ func (s *AgentServer) handle(ctx context.Context, sess *agentSession, msg *fleet
 	case *fleetdv1.ConnectRequest_Hello:
 		s.log.Warn("ignoring Hello after the first message", "host", sess.host)
 	case *fleetdv1.ConnectRequest_ConsoleOutput:
+		s.deliverConsole(m.ConsoleOutput.GetDeviceId(), m.ConsoleOutput.GetData())
 		// Console relay arrives in Phase 7.
 	}
 }
@@ -353,4 +357,39 @@ func (s *AgentServer) ConnectedCount() int {
 		}
 	}
 	return n
+}
+
+// SubscribeConsole registers the single reader of a device's console output. It fails if a console
+// is already open for the device. The returned func unregisters.
+func (s *AgentServer) SubscribeConsole(deviceID string) (<-chan []byte, func(), error) {
+	s.consoleMu.Lock()
+	defer s.consoleMu.Unlock()
+	if s.consoles == nil {
+		s.consoles = map[string]chan []byte{}
+	}
+	if s.consoles[deviceID] != nil {
+		return nil, nil, fmt.Errorf("console for %s already open", deviceID)
+	}
+	ch := make(chan []byte, 64)
+	s.consoles[deviceID] = ch
+	return ch, func() {
+		s.consoleMu.Lock()
+		delete(s.consoles, deviceID)
+		s.consoleMu.Unlock()
+	}, nil
+}
+
+// deliverConsole hands output to the subscribed client; if it is slow (buffer full) or gone, the
+// bytes are dropped rather than blocking the agent's whole stream.
+func (s *AgentServer) deliverConsole(deviceID string, data []byte) {
+	s.consoleMu.Lock()
+	ch := s.consoles[deviceID]
+	s.consoleMu.Unlock()
+	if ch == nil {
+		return
+	}
+	select {
+	case ch <- data:
+	default:
+	}
 }

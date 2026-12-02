@@ -1,0 +1,36 @@
+# Flash and test a real ESP32-S3 through fleetd (docs/spec.md section 13).
+# Runs on the self-hosted runner labelled `fleetd` (the agent host). Never on pull_request: a fork's
+# PR would run arbitrary code on hardware attached to a private machine.
+name: hardware-test
+on:
+  workflow_dispatch:
+  push:
+    branches: [dev, main]
+
+concurrency:            # one hardware run at a time
+  group: hardware-test
+  cancel-in-progress: false
+
+jobs:
+  esp32:
+    runs-on: [self-hosted, fleetd]
+    timeout-minutes: 20
+    env:
+      FLEETD_ADDR: localhost:7070
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build golden firmware and fleetctl
+        run: |
+          export PATH="$HOME/.local/bin:$HOME/go/bin:/usr/local/go/bin:$PATH"
+          make firmware
+          go build -o bin/fleetctl ./cmd/fleetctl
+      - name: Reserve an esp32-s3
+        run: bin/fleetctl reserve --model esp32-s3 --ttl 15m --owner "ci-${{ github.run_id }}" --env-file "$GITHUB_ENV"
+      - name: Flash
+        run: bin/fleetctl flash firmware/golden/build/golden.merged.bin
+      - name: Serial test (PING -> PONG)
+        run: bin/fleetctl probe-serial
+      - name: Release
+        if: always()
+        run: |
+          if [ -n "${FLEETCTL_LEASE:-}" ]; then bin/fleetctl release --dirty; fi
