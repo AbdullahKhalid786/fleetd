@@ -1,7 +1,107 @@
-# Build log: Phases 1–3
+# Build log
 
-Written while building Phases 1–3 autonomously. Each entry records decisions that are not obvious
-from the code, trade-offs, and shortcuts. The STUDY GUIDE at the end is the place to start reading.
+Phases 1–3 were built autonomously. Each entry records decisions that are not obvious from the code,
+trade-offs, and shortcuts. The STUDY GUIDE at the end is the place to start reading.
+
+## Current state / handoff (2026-12-02, end of Phase 3)
+
+Next: **Phases 4–6 (esp32 driver, uhubctl power-cycle, pi driver)** in a new Claude Code session on
+the agent laptop. Read this section first.
+
+### Done
+- Phases 0–3 are complete on branch **`dev`**, all pushed. `make lint` and `make test` (with `-race`)
+  pass, the property test reports 0 violations, and there are 6 e2e scenarios.
+- What exists:
+  - fleetd: Postgres leasing with fencing, LISTEN/NOTIFY waits, the reaper, FleetService
+    List/Reserve/Renew/Release, the AgentService.Connect stream, the agent-side Recoverer and the
+    reconciler;
+  - fleet-agent: YAML config, persisted fencing, heartbeats and reconnect;
+  - drivers: **only the fake driver**;
+  - `cmd/fleetctl`: still a stub (Phase 7).
+- All commits go to `dev` (one long-lived branch, not one per phase). Commit and push only when asked.
+
+### Files NOT in git: copy these to the laptop by hand
+- **`CLAUDE.md`** and **`docs/spec.md`** are in `.gitignore`, so a fresh clone has neither. Without
+  them, a new session doesn't know the working rules or the scope cuts. Copy both from the main PC.
+  - On 2026-12-02 `docs/spec.md` was updated with hardware facts. These edits exist only in the main
+    PC's copy:
+    - Pi Zero W (32-bit Trixie);
+    - MEGA4 hub location `3-4`;
+    - the Pi gadget by-id path;
+    - SSH probe;
+    - sudoers-allowed `fleet-*` scripts;
+    - A/B reflash with no rpiboot;
+    - an unreachable Pi goes to QUARANTINED;
+    - line-oriented ESP32 firmware and its RGB LED.
+- **`docs/hardware.md`** (wiring, the device-to-MEGA4-port map, measured Pi boot timings): the spec
+  refers to it for every Pi timeout and for the port map, but it **was not on the main PC**. Find it
+  or recreate it before Phase 5/6. Never guess timings.
+- `docs/phase0-walkthrough.md` (a Phase 0 study guide, excluded via `.git/info/exclude`) is optional.
+- Claude Code's memory notes are per machine and don't carry over. Their content is summarised here.
+
+### Working agreement (from CLAUDE.md and our conversations)
+- The Phases 1–3 "autonomous, don't wait for OK" override **has ended**. For Phases 4–6, go back to
+  the default:
+  - work one step at a time;
+  - explain the design (what, why, rejected alternatives) and **wait for an OK** before coding;
+  - summarise after coding;
+  - explain new Go features in C++/Python terms.
+- **Go stays on 1.25** (the user's decision). Use `GOTOOLCHAIN=local` with `go get`/`go mod tidy`:
+  a plain tidy once silently bumped `go.mod` to 1.26. Pinned versions: grpc v1.84.0, protobuf
+  v1.36.12, pgx v5.13.0, testcontainers-go v0.44.0.
+- `go.bug.st/serial` is approved but **not yet in go.mod**. Add it in Phase 4 with GOTOOLCHAIN=local,
+  choosing a version whose `go` line is ≤ 1.25.
+- Running external tools (`esptool`, `uhubctl`, `arduino-cli`, `ssh`) with `os/exec` is stdlib. Any
+  new Go library still needs asking.
+
+### Laptop setup checklist
+- Go 1.25.x, gcc (needed by `-race`), and Docker (testcontainers; the DB, property and e2e tests fail
+  at TestMain without it). The user must be in the `docker` group.
+- buf, protoc-gen-go and protoc-gen-go-grpc in PATH, only if the protos change (`make proto`).
+- Hardware tools:
+  - arduino-cli with the esp32 core (fqbn `esp32:esp32:esp32s3`);
+  - esptool;
+  - uhubctl: needs root or a udev rule for the MEGA4;
+  - the user in `dialout` for serial;
+  - an SSH key for the Pi user.
+- Where fleetd runs: the spec says the main PC. For driver work on the laptop, a local fleetd is
+  simplest (Postgres in Docker plus `bin/fleetd`; see the demo script). Unit tests of the drivers
+  shouldn't need fleetd at all.
+
+### Open threads to build in Phases 4–6
+- **Golden image location:** an empty Flash image (and Recover with reflash) means "flash this device
+  type's local golden image". The agent config has **no field for where that image lives** yet. Add
+  one (for example, a per-driver golden path) in Phase 4.
+- **Per-step recovery timeouts:** there is a TODO in `internal/recovery/recovery.go`. The ESP32 and
+  the Pi need very different values, and the Pi's must come from `docs/hardware.md`.
+- **Probe timeout:** `probe_timeout` is one global value (5 s). An SSH probe on the slow Zero W may
+  need more. The fix might be per driver or per device.
+- **Command timeouts:** agent `command_timeout` is 10m and fleetd's `RecoveryTimeout` is 11m.
+  - fleetd's must stay larger than the agent's, so that the agent reports a result before fleetd
+    gives up.
+  - Check that the worst-case Pi ladder fits inside them: reboot plus power-cycle (two slow boots)
+    plus A/B reflash.
+- **Pi early stop:** if the Pi is still unreachable after the power-cycle step, skip reflash and
+  quarantine. Today any FAILED result already becomes QUARANTINED, so this only needs driver/ladder
+  logic in Phase 6.
+- **Driver registration:**
+  - `internal/agent/drivers.go` has only `"fake"`. Add `esp32` and `pi` factories.
+  - Config validation already requires `/dev/serial/by-id/` paths for non-fake drivers.
+- **Real devices start in RECOVERING:** a newly reported device starts RECOVERING, so the first
+  connect of a real board immediately runs a Recover on it. If the probe fails, it will reboot or
+  reflash. Expect this, and make sure the golden image is staged first.
+- **ESP32 protocol:** always send full lines (`PING\n`). After opening the port, wait for `READY` or
+  drain the input first, because opening the port may toggle DTR/RTS and reset the board.
+
+### Known issues
+See "Known gaps and shortcuts (end of Phase 3)" below:
+- ambiguous Reserve commits (no idempotency key);
+- no auth;
+- Flash and Console unimplemented;
+- no unquarantine RPC;
+- no metrics or traces;
+- sequential probes;
+- `make test` takes about 55 s (use `go test -short ./...`).
 
 ## Environment
 
