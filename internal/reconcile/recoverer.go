@@ -16,6 +16,7 @@ import (
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
 	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 // Dispatcher sends a command to a host's agent and waits for the result.
@@ -43,6 +44,8 @@ type Recoverer struct {
 	log      *slog.Logger
 	interval time.Duration
 	timeout  time.Duration
+	// Metrics may be nil; its methods are nil-safe.
+	Metrics *telemetry.Metrics
 
 	mu       sync.Mutex
 	inFlight map[string]bool // device IDs with a Recover outstanding
@@ -120,8 +123,10 @@ func (r *Recoverer) recover(ctx context.Context, d store.Device) {
 		FencingToken: d.FencingToken,
 		Action:       &fleetdv1.Command_Recover{Recover: &fleetdv1.Recover{Reflash: d.NeedsReflash}},
 	}
+	start := time.Now()
 	res, err := r.disp.Dispatch(ctx, d.HostID, cmd)
 	if err != nil {
+		r.Metrics.ObserveRecovery("unknown", "error", time.Since(start))
 		if ctx.Err() == nil || errors.Is(err, context.DeadlineExceeded) {
 			r.log.Warn("recover dispatch failed; will retry", "device", d.ID, "err", err)
 		}
@@ -143,6 +148,7 @@ func (r *Recoverer) recover(ctx context.Context, d store.Device) {
 		r.log.Error("recover rejected by agent", "device", d.ID, "status", res.GetStatus().String(), "error", res.GetError())
 		return
 	}
+	r.Metrics.ObserveRecovery(res.GetRecoveryStep(), to.String(), time.Since(start))
 	// Move only if still RECOVERING: the reconciler may have moved it
 	// OFFLINE meanwhile, and that decision wins.
 	_, err = store.Move(ctx, r.pool, d.ID, fleet.Recovering, to)

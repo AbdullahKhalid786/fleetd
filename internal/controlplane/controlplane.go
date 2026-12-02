@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net"
+	"net/http"
 	"sync"
 	"time"
 
@@ -21,6 +22,7 @@ import (
 	"github.com/AbdullahKhalid786/fleetd/internal/scheduler"
 	"github.com/AbdullahKhalid786/fleetd/internal/server"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 // Config configures Run. Zero durations take defaults.
@@ -28,7 +30,9 @@ type Config struct {
 	DatabaseURL string
 	// Listener is where the gRPC server accepts connections. The caller
 	// creates it so tests can listen on 127.0.0.1:0 and learn the port.
-	Listener          net.Listener
+	Listener net.Listener
+	// MetricsListener, if set, serves Prometheus /metrics over plain HTTP (separate from gRPC).
+	MetricsListener   net.Listener
 	Scheduler         scheduler.Config
 	ReaperInterval    time.Duration // default 5s
 	RecoveryInterval  time.Duration // how often RECOVERING devices are scanned; default 1s
@@ -71,6 +75,7 @@ type ControlPlane struct {
 	recoverer *reconcile.Recoverer
 	reconcile *reconcile.Reconciler
 	grpc      *grpc.Server
+	Metrics   *telemetry.Metrics
 }
 
 // New connects to the database, applies migrations and builds every
@@ -94,8 +99,13 @@ func New(ctx context.Context, cfg Config) (*ControlPlane, error) {
 	cp.recoverer = reconcile.NewRecoverer(pool, cp.Agents, log, cfg.RecoveryInterval, cfg.RecoveryTimeout)
 	cp.reconcile = reconcile.NewReconciler(pool, cp.Agents, cp.Scheduler, log, cfg.ReconcileInterval, cfg.AgentSilence)
 
+	cp.Metrics = telemetry.New(cp.Agents.ConnectedCount)
+	cp.recoverer.Metrics = cp.Metrics
+
 	cp.grpc = grpc.NewServer()
-	fleetdv1.RegisterFleetServiceServer(cp.grpc, server.NewFleetServer(pool, cp.Scheduler, log))
+	fleet := server.NewFleetServer(pool, cp.Scheduler, log)
+	fleet.Metrics = cp.Metrics
+	fleetdv1.RegisterFleetServiceServer(cp.grpc, fleet)
 	fleetdv1.RegisterAgentServiceServer(cp.grpc, cp.Agents)
 	reflection.Register(cp.grpc) // lets grpcurl discover the services
 	return cp, nil
@@ -127,6 +137,20 @@ func (cp *ControlPlane) Run(ctx context.Context) error {
 	wg.Go(func() { cp.Scheduler.RunReaper(bgCtx, cfg.ReaperInterval, log) })
 	wg.Go(func() { cp.recoverer.Run(bgCtx) })
 	wg.Go(func() { cp.reconcile.Run(bgCtx) })
+	wg.Go(func() { cp.Metrics.RunDeviceRefresh(bgCtx, cp.Pool, 5*time.Second, log) })
+
+	var metricsSrv *http.Server
+	if cfg.MetricsListener != nil {
+		mux := http.NewServeMux()
+		mux.Handle("/metrics", cp.Metrics.Handler())
+		metricsSrv = &http.Server{Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+		go func() {
+			if err := metricsSrv.Serve(cfg.MetricsListener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+				log.Error("metrics server failed", "err", err)
+			}
+		}()
+		log.Info("metrics listening", "addr", cfg.MetricsListener.Addr().String())
+	}
 
 	serveErr := make(chan error, 1)
 	go func() { serveErr <- cp.grpc.Serve(cfg.Listener) }()
@@ -142,6 +166,9 @@ func (cp *ControlPlane) Run(ctx context.Context) error {
 
 	cp.Agents.Shutdown() // agent streams never end on their own
 	gracefulStop(cp.grpc, cfg.ShutdownTimeout, log)
+	if metricsSrv != nil {
+		metricsSrv.Close()
+	}
 	stopBackground()
 	wg.Wait()
 	if errors.Is(runErr, grpc.ErrServerStopped) {

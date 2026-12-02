@@ -1,0 +1,51 @@
+# Real /metrics sample: fleetd + agent with 3x ESP32-S3 + Pi Zero W, 2026-12-02T11:11:36Z
+# (after startup recovery of all 4 devices and one reserve/release of an esp32-s3; go_/process_ series omitted)
+# HELP fleetd_agent_connected Agents with an open Connect stream.
+# TYPE fleetd_agent_connected gauge
+fleetd_agent_connected 1
+# HELP fleetd_devices Devices per state and model (refreshed from Postgres).
+# TYPE fleetd_devices gauge
+fleetd_devices{model="esp32-s3",state="AVAILABLE"} 3
+fleetd_devices{model="pi-zero-w",state="AVAILABLE"} 1
+# HELP fleetd_lease_wait_seconds Time a successful Reserve took, including waiting for a free device.
+# TYPE fleetd_lease_wait_seconds histogram
+fleetd_lease_wait_seconds_bucket{le="0.005"} 1
+fleetd_lease_wait_seconds_bucket{le="0.01"} 1
+fleetd_lease_wait_seconds_bucket{le="0.025"} 1
+fleetd_lease_wait_seconds_bucket{le="0.05"} 1
+fleetd_lease_wait_seconds_bucket{le="0.1"} 1
+fleetd_lease_wait_seconds_bucket{le="0.25"} 1
+fleetd_lease_wait_seconds_bucket{le="0.5"} 1
+fleetd_lease_wait_seconds_bucket{le="1"} 1
+fleetd_lease_wait_seconds_bucket{le="2.5"} 1
+fleetd_lease_wait_seconds_bucket{le="5"} 1
+fleetd_lease_wait_seconds_bucket{le="10"} 1
+fleetd_lease_wait_seconds_bucket{le="30"} 1
+fleetd_lease_wait_seconds_bucket{le="60"} 1
+fleetd_lease_wait_seconds_bucket{le="300"} 1
+fleetd_lease_wait_seconds_bucket{le="+Inf"} 1
+fleetd_lease_wait_seconds_sum 0.003663342
+fleetd_lease_wait_seconds_count 1
+# HELP fleetd_leases_total Reserve calls by result (ok, no_device, invalid, error).
+# TYPE fleetd_leases_total counter
+fleetd_leases_total{result="ok"} 1
+# HELP fleetd_recovery_duration_seconds Duration of Recover commands by fixing step.
+# TYPE fleetd_recovery_duration_seconds histogram
+fleetd_recovery_duration_seconds_bucket{step="none",le="0.1"} 1
+fleetd_recovery_duration_seconds_bucket{step="none",le="0.5"} 4
+fleetd_recovery_duration_seconds_bucket{step="none",le="1"} 4
+fleetd_recovery_duration_seconds_bucket{step="none",le="2.5"} 4
+fleetd_recovery_duration_seconds_bucket{step="none",le="5"} 4
+fleetd_recovery_duration_seconds_bucket{step="none",le="10"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="30"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="60"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="120"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="300"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="600"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="1200"} 5
+fleetd_recovery_duration_seconds_bucket{step="none",le="+Inf"} 5
+fleetd_recovery_duration_seconds_sum{step="none"} 7.242626093
+fleetd_recovery_duration_seconds_count{step="none"} 5
+# HELP fleetd_recovery_total Finished Recover commands by fixing step and resulting state.
+# TYPE fleetd_recovery_total counter
+fleetd_recovery_total{result="AVAILABLE",step="none"} 5

@@ -341,3 +341,16 @@ func newCommandID() string {
 	rand.Read(b) // crypto/rand.Read never fails on supported platforms
 	return hex.EncodeToString(b)
 }
+
+// ConnectedCount is the number of hosts with an open stream (fleetd_agent_connected).
+func (s *AgentServer) ConnectedCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, h := range s.hosts {
+		if h.session != nil {
+			n++
+		}
+	}
+	return n
+}

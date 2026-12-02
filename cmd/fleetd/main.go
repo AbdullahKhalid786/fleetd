@@ -34,6 +34,7 @@ func run() error {
 		listenAddr     = flag.String("listen", envOr("FLEETD_LISTEN", ":7070"), "gRPC listen address (FLEETD_LISTEN)")
 		reaperInterval = flag.Duration("reaper-interval", envDuration("FLEETD_REAPER_INTERVAL", 5*time.Second), "how often expired leases are reaped (FLEETD_REAPER_INTERVAL)")
 		recoveryTO     = flag.Duration("recovery-timeout", envDuration("FLEETD_RECOVERY_TIMEOUT", 11*time.Minute), "max time one Recover command may take; keep above the agent's command_timeout (FLEETD_RECOVERY_TIMEOUT)")
+		metricsAddr    = flag.String("metrics-listen", envOr("FLEETD_METRICS_LISTEN", ":9090"), "Prometheus /metrics HTTP address, empty = off (FLEETD_METRICS_LISTEN)")
 		devSeed        = flag.Bool("dev-seed", os.Getenv("FLEETD_DEV_SEED") == "true", "also run an in-process agent with 3 fake devices, for local testing (FLEETD_DEV_SEED=true)")
 	)
 	flag.Parse()
@@ -48,6 +49,12 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("listen on %s: %w", *listenAddr, err)
 	}
+	var metricsLis net.Listener
+	if *metricsAddr != "" {
+		if metricsLis, err = net.Listen("tcp", *metricsAddr); err != nil {
+			return fmt.Errorf("listen on %s: %w", *metricsAddr, err)
+		}
+	}
 	if *devSeed {
 		if err := startDevAgent(ctx, lis.Addr().(*net.TCPAddr).Port, log); err != nil {
 			return err
@@ -56,6 +63,7 @@ func run() error {
 	return controlplane.Run(ctx, controlplane.Config{
 		DatabaseURL:     *dbURL,
 		Listener:        lis,
+		MetricsListener: metricsLis,
 		ReaperInterval:  *reaperInterval,
 		RecoveryTimeout: *recoveryTO,
 		Log:             log,

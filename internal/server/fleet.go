@@ -4,13 +4,16 @@ package server
 
 import (
 	"context"
+	"errors"
 	"log/slog"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
 	"github.com/AbdullahKhalid786/fleetd/internal/scheduler"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 // FleetServer implements fleetdv1.FleetServiceServer. Embedding
@@ -21,6 +24,8 @@ type FleetServer struct {
 	pool  *pgxpool.Pool
 	sched *scheduler.Scheduler
 	log   *slog.Logger
+	// Metrics may be nil (metrics off); its methods are nil-safe.
+	Metrics *telemetry.Metrics
 }
 
 // NewFleetServer returns a FleetServer.
@@ -44,7 +49,9 @@ func (s *FleetServer) ListDevices(ctx context.Context, _ *fleetdv1.ListDevicesRe
 }
 
 func (s *FleetServer) Reserve(ctx context.Context, req *fleetdv1.ReserveRequest) (*fleetdv1.ReserveResponse, error) {
+	start := time.Now()
 	lease, err := s.sched.Reserve(ctx, reserveFromProto(req))
+	s.Metrics.ObserveReserve(reserveResult(err), time.Since(start))
 	if err != nil {
 		return nil, toStatus(s.log, "Reserve", err)
 	}
@@ -65,4 +72,18 @@ func (s *FleetServer) Release(ctx context.Context, req *fleetdv1.ReleaseRequest)
 		return nil, toStatus(s.log, "Release", err)
 	}
 	return &fleetdv1.ReleaseResponse{}, nil
+}
+
+// reserveResult is the fleetd_leases_total label for a Reserve outcome.
+func reserveResult(err error) string {
+	switch {
+	case err == nil:
+		return "ok"
+	case errors.Is(err, scheduler.ErrNoDevice):
+		return "no_device"
+	case errors.Is(err, scheduler.ErrInvalidArgument):
+		return "invalid"
+	default:
+		return "error"
+	}
 }

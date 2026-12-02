@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
@@ -49,6 +50,8 @@ type env struct {
 	cp     *controlplane.ControlPlane
 	addr   string
 	client fleetdv1.FleetServiceClient
+	// metricsURL is fleetd's Prometheus endpoint.
+	metricsURL string
 	// stateFile is shared by every agent this test starts, so an agent
 	// "restart" keeps its fencing tokens, as on a real host.
 	stateFile string
@@ -60,10 +63,15 @@ func startFleetd(t *testing.T) *env {
 	if err != nil {
 		t.Fatal(err)
 	}
+	mlis, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cp, err := controlplane.New(ctx, controlplane.Config{
 		DatabaseURL:       testdb.NewURL(t),
 		Listener:          lis,
+		MetricsListener:   mlis,
 		Scheduler:         scheduler.Config{ExpiryGrace: 100 * time.Millisecond, PollInterval: 100 * time.Millisecond},
 		ReaperInterval:    100 * time.Millisecond,
 		RecoveryInterval:  50 * time.Millisecond,
@@ -91,6 +99,7 @@ func startFleetd(t *testing.T) *env {
 	}
 	t.Cleanup(func() { conn.Close() })
 	return &env{t: t, cp: cp, addr: lis.Addr().String(), client: fleetdv1.NewFleetServiceClient(conn),
+		metricsURL: "http://" + mlis.Addr().String() + "/metrics",
 		stateFile: filepath.Join(t.TempDir(), "fencing.json")}
 }
 
@@ -331,5 +340,53 @@ func TestStaleTokenRejectedByAgent(t *testing.T) {
 		if strings.HasPrefix(c, "reboot") {
 			t.Errorf("device was rebooted despite the stale token: %v", a.fake(id).Calls()[before:])
 		}
+	}
+}
+
+// TestMetricsScrape scrapes /metrics over HTTP after a reserve/release cycle and checks every
+// fleetd metric from spec section 14 is present with plausible values.
+func TestMetricsScrape(t *testing.T) {
+	e := startFleetd(t)
+	e.startAgent()
+	e.waitState(fleet.Available, deviceIDs...)
+	ctx := context.Background()
+	res, err := e.client.Reserve(ctx, &fleetdv1.ReserveRequest{Owner: "metrics", Ttl: durationpb.New(time.Minute)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := e.client.Reserve(ctx, &fleetdv1.ReserveRequest{}); err == nil { // no owner: invalid
+		t.Fatal("reserve without owner succeeded")
+	}
+	l := res.GetLease()
+	if _, err := e.client.Release(ctx, &fleetdv1.ReleaseRequest{LeaseId: l.GetLeaseId(), FencingToken: l.GetFencingToken()}); err != nil {
+		t.Fatal(err)
+	}
+	e.waitState(fleet.Available, l.GetDeviceId())
+	if err := e.cp.Metrics.RefreshDevices(ctx, e.cp.Pool); err != nil {
+		t.Fatal(err)
+	}
+
+	resp, err := http.Get(e.metricsURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	text := string(body)
+	for _, want := range []string{
+		`fleetd_devices{model="fake",state="AVAILABLE"} 3`,
+		`fleetd_leases_total{result="ok"} 1`,
+		`fleetd_leases_total{result="invalid"} 1`,
+		`fleetd_lease_wait_seconds_count 1`,
+		`fleetd_recovery_total{result="AVAILABLE",step="none"}`, // 3 initial + 1 after release
+		`fleetd_recovery_duration_seconds_count{step="none"}`,
+		`fleetd_agent_connected 1`,
+	} {
+		if !strings.Contains(text, want) {
+			t.Errorf("/metrics lacks %q", want)
+		}
+	}
+	if t.Failed() {
+		t.Logf("scrape:\n%s", text)
 	}
 }
