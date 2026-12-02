@@ -1,0 +1,43 @@
+# PostgreSQL for fleetd: one replica, data on a PersistentVolumeClaim (k3s local-path provisioner).
+apiVersion: v1
+kind: Secret
+metadata: {name: fleetd-db}
+stringData:
+  POSTGRES_USER: fleetd
+  POSTGRES_PASSWORD: change-me
+  POSTGRES_DB: fleetd
+  FLEETD_DATABASE_URL: postgres://fleetd:change-me@postgres:5432/fleetd?sslmode=disable
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: postgres-data}
+spec:
+  accessModes: [ReadWriteOnce]
+  resources: {requests: {storage: 2Gi}}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata: {name: postgres}
+spec:
+  serviceName: postgres
+  replicas: 1
+  selector: {matchLabels: {app: postgres}}
+  template:
+    metadata: {labels: {app: postgres}}
+    spec:
+      containers:
+        - name: postgres
+          image: postgres:17-alpine
+          envFrom: [{secretRef: {name: fleetd-db}}]
+          env: [{name: PGDATA, value: /var/lib/postgresql/data/pgdata}]
+          ports: [{containerPort: 5432}]
+          readinessProbe: {exec: {command: [pg_isready, -U, fleetd]}, periodSeconds: 5}
+          volumeMounts: [{name: data, mountPath: /var/lib/postgresql/data}]
+      volumes: [{name: data, persistentVolumeClaim: {claimName: postgres-data}}]
+---
+apiVersion: v1
+kind: Service
+metadata: {name: postgres}
+spec:
+  selector: {app: postgres}
+  ports: [{port: 5432}]

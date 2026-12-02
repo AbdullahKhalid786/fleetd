@@ -1,5 +1,22 @@
 # Build log
 
+## Status (2026-12-02)
+
+| Item | Status | Evidence |
+|---|---|---|
+| Phases 0–3: leasing, fencing, agent, reconciler | DONE, verified | property test (10,000 ops, 0 violations), `test/e2e` |
+| Phases 4–5: ESP32 driver, uhubctl power-cycle, recovery ladder on hardware | DONE, verified | `docs/hardware.md`, `docs/results/recovery-campaign.md` (hang→reboot, usb-drop→powercycle, crashloop→reflash; 1 run each) |
+| Phase 6: Pi driver (SSH probe/reboot, power-cycle, console) | PARTIAL | driver hardware tests pass; **no Pi reflash**, pi-crash scenario not run (script install needs the Pi sudo password) |
+| Prometheus metrics (`/metrics`, :9090) | DONE, verified | `TestMetricsScrape` (e2e), real sample `docs/results/metrics-sample.txt` |
+| Flash RPC, console relay, fleetctl (ls/reserve/flash/release/probe-serial) | DONE, verified on hardware | `TestFlashRPC`; reserve → 4 MiB flash (27 s) → probe-serial PONG → release on esp-02 |
+| GitHub Actions: `ci.yml`, `hardware-test.yml` | PARTIAL | workflows committed; **no green hardware run yet**: the self-hosted runner is not registered (needs `gh auth login` on the agent host; `gh` and the runner are downloaded to `~/.local/bin` and `~/actions-runner`) |
+| OpenTelemetry traces (Jaeger) | DONE, verified | `docs/results/trace-sample.md`: Flash and recover traces span fleetd and the agent (trace context carried in `Command.trace_context`) |
+| k3s deployment | NOT DONE (manifests only) | `deploy/k8s/*.yaml` + `Dockerfile` written, **not deployed**: k3s is not installed (needs sudo) |
+
+Known gaps: one trace per RPC rather than per lease; Console relay is minimal (one session per device,
+output dropped if the client is slow); no auth; Pi reflash not built.
+
+
 Phases 1–3 were built autonomously. Each entry records decisions that are not obvious from the code,
 trade-offs, and shortcuts. The STUDY GUIDE at the end is the place to start reading.
 
@@ -691,6 +708,47 @@ docker rm -f fleetd-pg
   just-leased device may still get one PING.
 - The installed udev rule is the first version (libusb fallback); reinstall the repo copy to use sysfs.
 - The Pi depends on the phone hotspot + mDNS; SSH answers ~2 min after the kernel is up.
+
+## Metrics, Flash/Console relay, fleetctl, CI, tracing (2026-12-02, time-boxed)
+
+- **Metrics:** `internal/telemetry` with its own `prometheus.Registry` per control plane (tests run several
+  fleetd instances in one process; the global registry would panic on duplicate registration). Methods are
+  nil-safe so components work with metrics off. `fleetd_devices` is refreshed from one `GROUP BY` every
+  5 s and `Reset()` first so vanished label pairs disappear; `fleetd_agent_connected` is a `GaugeFunc`
+  read at scrape time (can't drift). Served on its own HTTP listener (`--metrics-listen`, :9090).
+  client_golang v1.23.2 (go 1.23 line).
+- **Flash RPC:** checks lease + token in one join query, rejects an empty image (INVALID_ARGUMENT), marks
+  `needs_reflash` *before* relaying (whatever happens, release restores golden), relays a Flash command
+  via `AgentServer.Dispatch`, streams two coarse progress messages. gRPC limits raised to 16 MiB on fleetd
+  (recv) and the agent (recv): an ESP32 merged image is exactly 4 MiB, just over the 4 MiB default.
+- **Console relay (minimal):** fleetd validates ConsoleStart, registers a per-device output channel
+  (one console per device), sends ConsoleOpen; client bytes become ConsoleData commands; agent
+  ConsoleOutput messages are forwarded (dropped if the client is slow, so one console can't block the
+  agent stream); ConsoleClose is always sent on exit. The agent pumps `driver.Console` reads to fleetd.
+  A driver `ErrNotSupported` now maps to `NOT_SUPPORTED`.
+- **fleetctl** (cobra v1.10.2): `--env-file` appends `FLEETCTL_LEASE/TOKEN/DEVICE` lines (works for
+  `$GITHUB_ENV`); later commands read them from the environment. `probe-serial` re-sends PING every second
+  until PONG (the firmware may still be booting after a flash).
+- **CI:** `hardware-test.yml` runs only on `workflow_dispatch` and pushes to dev/main (never
+  `pull_request`: a fork PR would run code on a private machine with hardware), `concurrency` serialises
+  hardware runs, release is `if: always()` and `--dirty`. `ci.yml` runs lint + `go test -short -race`.
+- **Runner not registered:** `gh` wasn't installed/authenticated. Downloaded `gh` 2.106.0 to
+  `~/.local/bin` and actions/runner 2.338.2 to `~/actions-runner`. Remaining steps (need `gh auth login`):
+  ```bash
+  TOKEN=$(gh api -X POST repos/AbdullahKhalid786/fleetd/actions/runners/registration-token --jq .token)
+  cd ~/actions-runner && ./config.sh --unattended --url https://github.com/AbdullahKhalid786/fleetd \
+    --token "$TOKEN" --labels fleetd --name agent-laptop
+  sudo ./svc.sh install && sudo ./svc.sh start
+  gh workflow run hardware-test.yml --ref dev && gh run watch
+  ```
+  The runner needs fleetd + agent running on this host (localhost:7070).
+- **Tracing:** otel v1.44.0 / otelgrpc v0.69.0 (already indirect deps). `otelgrpc.NewServerHandler()`
+  gives every RPC a span; agent commands travel as messages on one long-lived stream, so the W3C context
+  is injected into a new `Command.trace_context` map in `Dispatch` and extracted by the agent. Spans:
+  RPCs (with lease_id/device_id), `recover` (fleetd), `agent.<Command type>`, `recovery.<step>`.
+- **k3s:** manifests for Postgres (StatefulSet + PVC), fleetd (NodePort 30070 for the agent, /metrics,
+  OTLP to jaeger), Prometheus (scrapes fleetd:9090), Jaeger; `deploy/k8s/Dockerfile`. **Not deployed**:
+  k3s isn't installed on this host and installing needs sudo.
 
 ---
 

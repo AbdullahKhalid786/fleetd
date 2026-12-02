@@ -1,0 +1,36 @@
+# fleetd: gRPC on 7070 (exposed to the agent laptop via a NodePort), /metrics on 9090, traces to Jaeger.
+# Image: built from deploy/k8s/Dockerfile and imported into k3s:
+#   docker build -f deploy/k8s/Dockerfile -t fleetd:dev . && docker save fleetd:dev | sudo k3s ctr images import -
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fleetd}
+spec:
+  replicas: 1            # one fleetd: the agent registry and recovery loop are in-process
+  strategy: {type: Recreate}
+  selector: {matchLabels: {app: fleetd}}
+  template:
+    metadata:
+      labels: {app: fleetd}
+      annotations: {prometheus.io/scrape: "true", prometheus.io/port: "9090"}
+    spec:
+      containers:
+        - name: fleetd
+          image: fleetd:dev
+          imagePullPolicy: Never
+          args: [--recovery-timeout=21m]
+          env:
+            - name: FLEETD_DATABASE_URL
+              valueFrom: {secretKeyRef: {name: fleetd-db, key: FLEETD_DATABASE_URL}}
+            - {name: FLEETD_OTLP_ENDPOINT, value: "jaeger:4317"}
+          ports: [{name: grpc, containerPort: 7070}, {name: metrics, containerPort: 9090}]
+          readinessProbe: {tcpSocket: {port: 7070}, periodSeconds: 5}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: fleetd}
+spec:
+  type: NodePort
+  selector: {app: fleetd}
+  ports:
+    - {name: grpc, port: 7070, nodePort: 30070}     # agent: fleetd_address: <main-pc-ip>:30070
+    - {name: metrics, port: 9090}
