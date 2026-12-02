@@ -1,3 +1,5 @@
 bin/
 *.bin
 .env
+# arduino-cli build output (`make firmware`)
+firmware/*/build/

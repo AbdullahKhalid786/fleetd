@@ -1,4 +1,4 @@
-.PHONY: build test property lint proto
+.PHONY: build test property lint proto firmware
 
 build:
 	go build -o bin/ ./cmd/...
@@ -18,3 +18,15 @@ lint:
 
 proto:
 	buf generate
+
+# ESP32 firmware (arduino-cli + esp32 core). Each sketch's merged image (bootloader + partitions +
+# app in one file, written at 0x0) ends up in firmware/<sketch>/build/<sketch>.merged.bin.
+FQBN := esp32:esp32:esp32s3
+SKETCHES := golden crashloop
+
+firmware:
+	@for s in $(SKETCHES); do \
+		echo "== $$s"; \
+		arduino-cli compile --fqbn $(FQBN) --output-dir firmware/$$s/build firmware/$$s || exit 1; \
+		cp firmware/$$s/build/$$s.ino.merged.bin firmware/$$s/build/$$s.merged.bin; \
+	done
