@@ -210,6 +210,26 @@ tests and the property test. Must be made concurrency-safe (mutex) by Phase 2.
 - Console: USB serial gadget at `/dev/serial/by-id/usb-fleetd_pi-01_pi01-if00` (SSH session as
   fallback).
 
+**Implementation notes (Phases 4–6, real hardware):**
+- **esp32:** port opened per operation with DTR/RTS de-asserted (opening does not reset the board);
+  probe sends `\nPING\n`; lines are compared after dropping non-printable bytes (a reset glitch puts
+  `\x80` before `READY`); a missing by-id path is "not responding", not "unknown device", so
+  power-cycle can fix a USB drop; PowerCycle waits for the stale by-id link to vanish (uhubctl's libusb
+  fallback) and then for PONG, not READY. Golden image per model: agent config `golden_images`.
+- **Leased devices are never PINGed.** fleetd sends `LeaseState` (all leased device IDs of the host)
+  after Hello and every heartbeat; the agent only checks presence (by-id path) of leased devices.
+- **Dirty tracking:** a user image flashed through the agent marks the device dirty; the next Recover
+  flashes golden first and reports step `reflash`.
+- **pi:** probe = `ssh pi-01 true` (system ssh, BatchMode); reboot = `sudo -n reboot` then wait for
+  SSH down/up; power-cycle = clean `sudo poweroff` if reachable, wait for the gadget console to vanish,
+  uhubctl cycle, wait for SSH. Measured: SSH back ~190 s after reboot, ~170 s after power-on; most of it
+  is Wi-Fi + mDNS on the phone hotspot (the kernel is up in 35–56 s).
+- **Pi reflash is NOT built** (Phase 6.2 was skipped by decision). `Flash` returns NOT_SUPPORTED, the
+  ladder skips it, so a Pi still unhealthy after power-cycle goes to QUARANTINED (the "early stop").
+  The card has a single root partition (no A/B layout yet); USB boot via rpiboot was not tested.
+- **Fault injection:** `cmd/fleet-inject` (esp-hang, esp-crashloop, usb-drop, pi-crash). usb-drop needs
+  no sudo: the udev rule gives the dialout group write access to `authorized` of MEGA4 devices.
+
 ## 9. Recovery
 
 `internal/recovery.Recover(ctx, driver, id, golden) (step string, err error)`:
@@ -240,6 +260,13 @@ Every step is a trace span and increments `fleetd_recovery_total{step,result}`.
   - Release or expiry;
   - a new device in a Hello;
   - an OFFLINE device being reported again.
+
+**Implementation notes (Phases 4–5):**
+- Per-step timeouts are implemented: a driver may provide `StepTimeouts()` (probe, reboot, power-cycle,
+  flash) and `Recover` runs every probe and step under its own `context.WithTimeout`. A step that returns
+  NOT_SUPPORTED is skipped. ESP32: 5 s / 5 s / 20 s / 90 s. Pi: 15 s / 390 s / 393 s / –.
+- Worst-case Pi ladder ~14 min (probe 15 s + reboot 390 s + probe + power-cycle 393 s + probe), so the hardware agent uses `command_timeout: 20m` and fleetd
+  `--recovery-timeout 21m` (fleetd's must stay larger than the agent's).
 
 ## 10. Reconciler
 
