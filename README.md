@@ -19,9 +19,9 @@ OpenTelemetry traces.
 | Phase 6: Pi driver (SSH probe/reboot, power-cycle, console) | PARTIAL | driver hardware tests pass; **no Pi reflash**, pi-crash scenario not run (script install needs the Pi sudo password) |
 | Prometheus metrics (`/metrics`, :9090) | DONE, verified | `TestMetricsScrape` (e2e), real sample `docs/results/metrics-sample.txt` |
 | Flash RPC, console relay, fleetctl (ls/reserve/flash/release/probe-serial) | DONE, verified on hardware | `TestFlashRPC`; reserve → 4 MiB flash (27 s) → probe-serial PONG → release on esp-02 |
-| GitHub Actions: `ci.yml`, `hardware-test.yml` | PARTIAL | workflows committed; **no green hardware run yet**: the self-hosted runner is not registered (needs `gh auth login` on the agent host; `gh` and the runner are downloaded to `~/.local/bin` and `~/actions-runner`) |
+| GitHub Actions: `ci.yml`, `hardware-test.yml` | PARTIAL | `ci.yml` **green** on GitHub (`docs/results/ci-run.md`); **no green hardware run yet**: the self-hosted runner is not registered (needs `gh auth login` on the agent host; `gh` and the runner are downloaded to `~/.local/bin` and `~/actions-runner`) |
 | OpenTelemetry traces (Jaeger) | DONE, verified | `docs/results/trace-sample.md`: Flash and recover traces span fleetd and the agent (trace context carried in `Command.trace_context`) |
-| k3s deployment | NOT DONE (manifests only) | `deploy/k8s/*.yaml` + `Dockerfile` written, **not deployed**: k3s is not installed (needs sudo) |
+| k3s deployment | NOT DONE (manifests only) | `deploy/k8s/*.yaml` + `Dockerfile` written (the image builds and runs), **not deployed**: k3s is not installed (needs sudo) |
 
 Known gaps: one trace per RPC rather than per lease; Console relay is minimal (one session per device,
 output dropped if the client is slow); no auth; Pi reflash not built.
