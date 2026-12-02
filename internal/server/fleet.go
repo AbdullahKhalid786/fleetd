@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
 	"github.com/AbdullahKhalid786/fleetd/internal/scheduler"
@@ -57,10 +59,12 @@ func (s *FleetServer) Reserve(ctx context.Context, req *fleetdv1.ReserveRequest)
 	if err != nil {
 		return nil, toStatus(s.log, "Reserve", err)
 	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("lease_id", lease.ID), attribute.String("device_id", lease.DeviceID))
 	return &fleetdv1.ReserveResponse{Lease: leaseToProto(lease)}, nil
 }
 
 func (s *FleetServer) Renew(ctx context.Context, req *fleetdv1.RenewRequest) (*fleetdv1.RenewResponse, error) {
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("lease_id", req.GetLeaseId()))
 	lease, err := s.sched.Renew(ctx, req.GetLeaseId(), req.GetFencingToken(), req.GetTtl().AsDuration())
 	if err != nil {
 		return nil, toStatus(s.log, "Renew", err)
@@ -69,6 +73,7 @@ func (s *FleetServer) Renew(ctx context.Context, req *fleetdv1.RenewRequest) (*f
 }
 
 func (s *FleetServer) Release(ctx context.Context, req *fleetdv1.ReleaseRequest) (*fleetdv1.ReleaseResponse, error) {
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("lease_id", req.GetLeaseId()))
 	err := s.sched.Release(ctx, req.GetLeaseId(), req.GetFencingToken(), req.GetMarkDirty())
 	if err != nil {
 		return nil, toStatus(s.log, "Release", err)

@@ -13,6 +13,7 @@ import (
 	"syscall"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/agent"
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 func main() {
@@ -28,6 +29,7 @@ func run() error {
 		def = "/etc/fleet-agent/config.yaml"
 	}
 	configPath := flag.String("config", def, "path to the YAML config (FLEET_AGENT_CONFIG)")
+	otlp := flag.String("otlp-endpoint", os.Getenv("FLEET_AGENT_OTLP_ENDPOINT"), "OTLP/gRPC trace endpoint; empty = off (FLEET_AGENT_OTLP_ENDPOINT)")
 	flag.Parse()
 
 	cfg, err := agent.LoadConfig(*configPath)
@@ -42,5 +44,10 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	shutdownTracing, err := telemetry.SetupTracing(ctx, "fleet-agent", *otlp)
+	if err != nil {
+		return err
+	}
+	defer shutdownTracing(context.WithoutCancel(ctx))
 	return a.Run(ctx)
 }

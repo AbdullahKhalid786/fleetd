@@ -20,6 +20,7 @@ import (
 	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
 	"github.com/AbdullahKhalid786/fleetd/internal/reconcile"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 // ErrAgentNotConnected means the target host has no open Connect stream,
@@ -277,6 +278,7 @@ func (sess *agentSession) deliver(res *fleetdv1.CommandResult) {
 // Dispatch sends cmd to host's agent and waits for its result, until ctx
 // is done or the stream closes. It assigns cmd.CommandId.
 func (s *AgentServer) Dispatch(ctx context.Context, host string, cmd *fleetdv1.Command) (*fleetdv1.CommandResult, error) {
+	cmd.TraceContext = telemetry.Inject(ctx)
 	s.mu.Lock()
 	var sess *agentSession
 	if h := s.hosts[host]; h != nil {

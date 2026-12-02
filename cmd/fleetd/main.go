@@ -19,6 +19,7 @@ import (
 
 	"github.com/AbdullahKhalid786/fleetd/internal/agent"
 	"github.com/AbdullahKhalid786/fleetd/internal/controlplane"
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 func main() {
@@ -35,6 +36,7 @@ func run() error {
 		reaperInterval = flag.Duration("reaper-interval", envDuration("FLEETD_REAPER_INTERVAL", 5*time.Second), "how often expired leases are reaped (FLEETD_REAPER_INTERVAL)")
 		recoveryTO     = flag.Duration("recovery-timeout", envDuration("FLEETD_RECOVERY_TIMEOUT", 11*time.Minute), "max time one Recover command may take; keep above the agent's command_timeout (FLEETD_RECOVERY_TIMEOUT)")
 		metricsAddr    = flag.String("metrics-listen", envOr("FLEETD_METRICS_LISTEN", ":9090"), "Prometheus /metrics HTTP address, empty = off (FLEETD_METRICS_LISTEN)")
+		otlpEndpoint   = flag.String("otlp-endpoint", os.Getenv("FLEETD_OTLP_ENDPOINT"), "OTLP/gRPC trace endpoint, e.g. localhost:4317; empty = tracing off (FLEETD_OTLP_ENDPOINT)")
 		devSeed        = flag.Bool("dev-seed", os.Getenv("FLEETD_DEV_SEED") == "true", "also run an in-process agent with 3 fake devices, for local testing (FLEETD_DEV_SEED=true)")
 	)
 	flag.Parse()
@@ -44,6 +46,12 @@ func run() error {
 	// ctx is cancelled on Ctrl-C (SIGINT) or SIGTERM (what Kubernetes sends).
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	shutdownTracing, err := telemetry.SetupTracing(ctx, "fleetd", *otlpEndpoint)
+	if err != nil {
+		return err
+	}
+	defer shutdownTracing(context.WithoutCancel(ctx))
 
 	lis, err := net.Listen("tcp", *listenAddr)
 	if err != nil {

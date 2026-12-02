@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
+	"go.opentelemetry.io/contrib/instrumentation/google.golang.org/grpc/otelgrpc"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/reflection"
 
@@ -102,7 +103,10 @@ func New(ctx context.Context, cfg Config) (*ControlPlane, error) {
 	cp.Metrics = telemetry.New(cp.Agents.ConnectedCount)
 	cp.recoverer.Metrics = cp.Metrics
 
-	cp.grpc = grpc.NewServer(grpc.MaxRecvMsgSize(server.MaxImageSize + 1<<20))
+	// otelgrpc makes a span for every RPC (Reserve, Renew, Release, Flash, ...), continuing the
+	// client's trace if it sent one.
+	cp.grpc = grpc.NewServer(grpc.MaxRecvMsgSize(server.MaxImageSize+1<<20),
+		grpc.StatsHandler(otelgrpc.NewServerHandler()))
 	fleet := server.NewFleetServer(pool, cp.Scheduler, log)
 	fleet.Metrics = cp.Metrics
 	fleet.Agents = cp.Agents

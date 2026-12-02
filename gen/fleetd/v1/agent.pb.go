@@ -689,7 +689,10 @@ type Command struct {
 	//	*Command_ConsoleData
 	//	*Command_ConsoleClose
 	//	*Command_Recover
-	Action        isCommand_Action `protobuf_oneof:"action"`
+	Action isCommand_Action `protobuf_oneof:"action"`
+	// W3C trace context of the fleetd span that sent this command, so the agent's work joins
+	// the same trace (the command is a message on a long-lived stream, not its own RPC).
+	TraceContext  map[string]string `protobuf:"bytes,20,rep,name=trace_context,json=traceContext,proto3" json:"trace_context,omitempty" protobuf_key:"bytes,1,opt,name=key" protobuf_val:"bytes,2,opt,name=value"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -811,6 +814,13 @@ func (x *Command) GetRecover() *Recover {
 		if x, ok := x.Action.(*Command_Recover); ok {
 			return x.Recover
 		}
+	}
+	return nil
+}
+
+func (x *Command) GetTraceContext() map[string]string {
+	if x != nil {
+		return x.TraceContext
 	}
 	return nil
 }
@@ -1192,7 +1202,7 @@ const file_fleetd_v1_agent_proto_rawDesc = "" +
 	"\rrecovery_step\x18\x04 \x01(\tR\frecoveryStep\"@\n" +
 	"\rConsoleOutput\x12\x1b\n" +
 	"\tdevice_id\x18\x01 \x01(\tR\bdeviceId\x12\x12\n" +
-	"\x04data\x18\x02 \x01(\fR\x04data\"\xef\x03\n" +
+	"\x04data\x18\x02 \x01(\fR\x04data\"\xfb\x04\n" +
 	"\aCommand\x12\x1d\n" +
 	"\n" +
 	"command_id\x18\x01 \x01(\tR\tcommandId\x12\x1b\n" +
@@ -1206,7 +1216,11 @@ const file_fleetd_v1_agent_proto_rawDesc = "" +
 	"\fconsole_data\x18\b \x01(\v2\x16.fleetd.v1.ConsoleDataH\x00R\vconsoleData\x12>\n" +
 	"\rconsole_close\x18\t \x01(\v2\x17.fleetd.v1.ConsoleCloseH\x00R\fconsoleClose\x12.\n" +
 	"\arecover\x18\n" +
-	" \x01(\v2\x12.fleetd.v1.RecoverH\x00R\arecoverB\b\n" +
+	" \x01(\v2\x12.fleetd.v1.RecoverH\x00R\arecover\x12I\n" +
+	"\rtrace_context\x18\x14 \x03(\v2$.fleetd.v1.Command.TraceContextEntryR\ftraceContext\x1a?\n" +
+	"\x11TraceContextEntry\x12\x10\n" +
+	"\x03key\x18\x01 \x01(\tR\x03key\x12\x14\n" +
+	"\x05value\x18\x02 \x01(\tR\x05value:\x028\x01B\b\n" +
 	"\x06action\"#\n" +
 	"\aRecover\x12\x18\n" +
 	"\areflash\x18\x01 \x01(\bR\areflash\"\b\n" +
@@ -1242,7 +1256,7 @@ func file_fleetd_v1_agent_proto_rawDescGZIP() []byte {
 }
 
 var file_fleetd_v1_agent_proto_enumTypes = make([]protoimpl.EnumInfo, 1)
-var file_fleetd_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
+var file_fleetd_v1_agent_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
 var file_fleetd_v1_agent_proto_goTypes = []any{
 	(CommandStatus)(0),      // 0: fleetd.v1.CommandStatus
 	(*ConnectRequest)(nil),  // 1: fleetd.v1.ConnectRequest
@@ -1263,6 +1277,7 @@ var file_fleetd_v1_agent_proto_goTypes = []any{
 	(*ConsoleData)(nil),     // 16: fleetd.v1.ConsoleData
 	(*ConsoleClose)(nil),    // 17: fleetd.v1.ConsoleClose
 	nil,                     // 18: fleetd.v1.AgentDevice.LabelsEntry
+	nil,                     // 19: fleetd.v1.Command.TraceContextEntry
 }
 var file_fleetd_v1_agent_proto_depIdxs = []int32{
 	5,  // 0: fleetd.v1.ConnectRequest.hello:type_name -> fleetd.v1.Hello
@@ -1282,13 +1297,14 @@ var file_fleetd_v1_agent_proto_depIdxs = []int32{
 	16, // 14: fleetd.v1.Command.console_data:type_name -> fleetd.v1.ConsoleData
 	17, // 15: fleetd.v1.Command.console_close:type_name -> fleetd.v1.ConsoleClose
 	11, // 16: fleetd.v1.Command.recover:type_name -> fleetd.v1.Recover
-	1,  // 17: fleetd.v1.AgentService.Connect:input_type -> fleetd.v1.ConnectRequest
-	2,  // 18: fleetd.v1.AgentService.Connect:output_type -> fleetd.v1.ConnectResponse
-	18, // [18:19] is the sub-list for method output_type
-	17, // [17:18] is the sub-list for method input_type
-	17, // [17:17] is the sub-list for extension type_name
-	17, // [17:17] is the sub-list for extension extendee
-	0,  // [0:17] is the sub-list for field type_name
+	19, // 17: fleetd.v1.Command.trace_context:type_name -> fleetd.v1.Command.TraceContextEntry
+	1,  // 18: fleetd.v1.AgentService.Connect:input_type -> fleetd.v1.ConnectRequest
+	2,  // 19: fleetd.v1.AgentService.Connect:output_type -> fleetd.v1.ConnectResponse
+	19, // [19:20] is the sub-list for method output_type
+	18, // [18:19] is the sub-list for method input_type
+	18, // [18:18] is the sub-list for extension type_name
+	18, // [18:18] is the sub-list for extension extendee
+	0,  // [0:18] is the sub-list for field type_name
 }
 
 func init() { file_fleetd_v1_agent_proto_init() }
@@ -1321,7 +1337,7 @@ func file_fleetd_v1_agent_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_fleetd_v1_agent_proto_rawDesc), len(file_fleetd_v1_agent_proto_rawDesc)),
 			NumEnums:      1,
-			NumMessages:   18,
+			NumMessages:   19,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

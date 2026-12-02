@@ -7,6 +7,10 @@ import (
 	"time"
 
 	"github.com/AbdullahKhalid786/fleetd/internal/driver"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // ErrQuarantine means every recovery step was tried and the device is still
@@ -64,7 +68,13 @@ func Recover(ctx context.Context, d driver.Driver, id string, golden []byte) (st
 		if err := ctx.Err(); err != nil {
 			return "", fmt.Errorf("recover %s: before %s: %w", id, s.name, err)
 		}
-		err := withTimeout(ctx, s.timeout, func(c context.Context) error { return s.run(c, id) })
+		sctx, span := otel.Tracer("fleet-agent").Start(ctx, "recovery."+s.name,
+			trace.WithAttributes(attribute.String("device_id", id)))
+		err := withTimeout(sctx, s.timeout, func(c context.Context) error { return s.run(c, id) })
+		if err != nil {
+			span.SetStatus(codes.Error, err.Error())
+		}
+		span.End()
 		if errors.Is(err, driver.ErrNotSupported) {
 			continue // e.g. the Pi can't reflash: skip straight on (and so to quarantine)
 		}

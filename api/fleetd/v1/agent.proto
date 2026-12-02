@@ -107,6 +107,9 @@ message Command {
     ConsoleClose console_close = 9;
     Recover recover = 10;
   }
+  // W3C trace context of the fleetd span that sent this command, so the agent's work joins
+  // the same trace (the command is a message on a long-lived stream, not its own RPC).
+  map<string, string> trace_context = 20;
 }
 
 // Recover runs the recovery ladder (probe, reboot, power-cycle, reflash)

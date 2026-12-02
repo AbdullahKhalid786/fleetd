@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -56,6 +58,7 @@ func (s *FleetServer) Flash(req *fleetdv1.FlashRequest, stream grpc.ServerStream
 	if err != nil {
 		return err
 	}
+	trace.SpanFromContext(ctx).SetAttributes(attribute.String("lease_id", req.GetLeaseId()), attribute.String("device_id", deviceID))
 	if err := store.MarkNeedsReflash(ctx, s.pool, deviceID); err != nil {
 		return status.Error(codes.Internal, "mark dirty failed")
 	}

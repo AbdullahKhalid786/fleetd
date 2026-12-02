@@ -17,6 +17,9 @@ import (
 	"github.com/AbdullahKhalid786/fleetd/internal/fleet"
 	"github.com/AbdullahKhalid786/fleetd/internal/store"
 	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 )
 
 // Dispatcher sends a command to a host's agent and waits for the result.
@@ -116,6 +119,9 @@ func (r *Recoverer) release(id string) {
 func (r *Recoverer) recover(ctx context.Context, d store.Device) {
 	ctx, cancel := context.WithTimeout(ctx, r.timeout)
 	defer cancel()
+	ctx, span := otel.Tracer("fleetd").Start(ctx, "recover",
+		trace.WithAttributes(attribute.String("device_id", d.ID), attribute.Bool("reflash", d.NeedsReflash)))
+	defer span.End()
 	cmd := &fleetdv1.Command{
 		DeviceId: d.ID,
 		// The device's current token: one higher than the last lease's, so

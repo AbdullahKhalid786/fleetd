@@ -21,6 +21,11 @@ import (
 	fleetdv1 "github.com/AbdullahKhalid786/fleetd/gen/fleetd/v1"
 	"github.com/AbdullahKhalid786/fleetd/internal/driver"
 	"github.com/AbdullahKhalid786/fleetd/internal/recovery"
+	"go.opentelemetry.io/otel"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
+
+	"github.com/AbdullahKhalid786/fleetd/internal/telemetry"
 )
 
 // device is one configured device and the driver that controls it.
@@ -326,6 +331,11 @@ func (a *Agent) execute(ctx context.Context, cmd *fleetdv1.Command) *fleetdv1.Co
 
 	ctx, cancel := context.WithTimeout(ctx, a.cfg.CommandTimeout)
 	defer cancel()
+	// Continue the trace fleetd started (Flash RPC, recovery): the command carries its context.
+	ctx, span := otel.Tracer("fleet-agent").Start(telemetry.Extract(ctx, cmd.GetTraceContext()),
+		fmt.Sprintf("agent.%T", cmd.GetAction()),
+		trace.WithAttributes(attribute.String("device_id", id), attribute.Int64("fencing_token", cmd.GetFencingToken())))
+	defer span.End()
 
 	var err error
 	switch action := cmd.GetAction().(type) {
@@ -398,7 +408,10 @@ func (a *Agent) recover(ctx context.Context, d *device, reflash bool) (string, e
 		if t.Flash > 0 {
 			fctx, cancel = context.WithTimeout(ctx, t.Flash)
 		}
+		fctx, span := otel.Tracer("fleet-agent").Start(fctx, "recovery.reflash",
+			trace.WithAttributes(attribute.String("device_id", id), attribute.Bool("up_front", true)))
 		err := d.drv.Flash(fctx, id, nil)
+		span.End()
 		cancel()
 		if err != nil {
 			// Not fatal: the ladder below still tries everything.
